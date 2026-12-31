@@ -6,7 +6,7 @@ Bản tách mã nguồn từ `horizon-pdf-vector-spen_2.html` (bản đã vá `D
 
 - `index.html` — khung HTML5 giao diện, liên kết `./styles.css` và `./app.js` (không dùng ES module nên mở được cả trực tiếp lẫn qua HTTP).
 - `styles.css` — toàn bộ CSS thuần phẳng, tương thích iOS Safari, Chrome, Samsung Internet và WebView.
-- `app.js` — toàn bộ logic PDF.js Vector, dựng tile HiDPI, công cụ vẽ & tô màu, S Pen (Galaxy Note 10+), lưu 3 tầng, ghi chú màu, tách lớp xuất PNG và hook kiểm thử `window.__HORIZON_DEBUG__`.
+- `app.js` — toàn bộ logic PDF.js Vector, dựng tile HiDPI, công cụ vẽ & tô màu, S Pen (Galaxy Note 10+), lưu 3 tầng, ghi chú màu, tách lớp xuất PNG/PDF nhiều trang, xuất PDF & in trực tiếp từ tab Vẽ (`🖨️ In / PDF`) và hook kiểm thử `window.__HORIZON_DEBUG__`.
 - `horizon_sample_project.json` — dữ liệu mẫu (`schemaVersion: 2`) để kiểm thử nhập/xuất, tính diện tích và nhãn.
 - `TEST_CHECKLIST.md` — ma trận kiểm thử `REG-01` → `SPLIT-01` và lưu ý kỹ thuật cho agent kiểm thử.
 
@@ -53,3 +53,12 @@ Bắt buộc tuân thủ 3 quy tắc chống hồi quy: CSS thuần phẳng (m�
 Hãy chỉ sửa đúng file/khối liên quan (hoặc đưa patch rõ ràng) cho yêu cầu sau:
 [Viết yêu cầu sửa tại đây]
 ```
+
+## Đồng bộ đa thiết bị với Supabase Cloud (`v2.0.7`)
+
+Ứng dụng hỗ trợ đồng bộ trực tiếp lớp màu, vùng vẽ, nét viết, ghi chú, mốc lưu và cả file PDF gốc giữa PC, iPhone và Samsung Galaxy Note 10+ qua **Supabase** (không cần thư viện SDK ngoài, không lưu khóa bí mật trong mã nguồn GitHub):
+
+1. Tạo một project miễn phí trên [Supabase](https://supabase.com), vào **SQL Editor** và chạy toàn bộ nội dung file `SUPABASE_SETUP.sql` (hoặc bấm `☁️ Cloud` → `📜 Xem SQL cài Supabase` ngay trong ứng dụng để copy).
+2. Vào **Project Settings → API** lấy `Project URL` và `Anon / Publishable Key`.
+3. Mở trang web trên GitHub Pages, bấm **`☁️ Cloud`**, dán URL + Key, đặt một **Mã phòng bí mật** (≥4 ký tự, ví dụ `horizon-h2-2026-xyz`) rồi bấm **`🔌 Lưu & Kiểm tra kết nối`**.
+4. Bấm **`📋 Tạo & Copy mã HZC1`** gửi qua Zalo sang iPhone / Note 10+, dán vào ô `HZC1` rồi bấm **`📥 Nối từ mã HZC1`** — tất cả các máy sẽ tự đồng bộ chung kho dữ liệu.

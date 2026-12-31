@@ -200,6 +200,8 @@ button:disabled {
 .status-dot.dot-touch { background: var(--warn); }
 .status-dot.dot-dirty { background: var(--warn); }
 .status-dot.dot-saved { background: var(--success); }
+.status-dot.dot-off { background: #64748b; }
+.status-dot.dot-err { background: var(--danger); }
 
 .pdf-name-chip {
   max-width: 130px;
@@ -943,6 +945,20 @@ body.dark-cad #pdfHiResCanvas {
   padding: 1px 6px;
   margin-left: 4px;
   vertical-align: middle;
+}
+
+.doc-badge.is-cloud {
+  color: #bae6fd;
+  background: rgba(2, 132, 199, 0.35);
+  border-color: var(--accent);
+}
+
+#cloudSqlWrap {
+  display: none;
+}
+
+#cloudSqlWrap.is-open {
+  display: flex;
 }
 
 /* === S Pen Live Test Box === */

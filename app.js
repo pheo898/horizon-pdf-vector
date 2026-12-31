@@ -7,6 +7,8 @@
   const LS_STATE_KEY = "horizon_v2_state";
   const LS_DOCS_KEY = "horizon_v2_docs";
   const LS_CKPT_KEY = "horizon_v2_checkpoints";
+  const LS_CLOUD_KEY = "horizon_v2_cloud_cfg";
+  const CLOUD_MAX_PDF_BYTES = 45 * 1024 * 1024; // 45MB safe margin for Supabase free 50MB limit
   const IDB_NAME = "horizon_pdf_db_v2";
   const IDB_STORE = "pdfs";
   const SCRATCH_PDF_KEY = "__scratch__";
@@ -132,6 +134,10 @@
   let calTargetMm = 98105;
   let toastTimer = null;
   let splitRenderNonce = 0;
+  let cloudCfg = null;
+  let cloudPushTimer = null;
+  let cloudPollTimer = null;
+  let cloudBusy = false;
 
   // DOM helpers
   const $ = (id) => document.getElementById(id);
@@ -226,13 +232,19 @@
     // Avoid cluttering saved PDFs with an empty scratch canvas
     if (key === SCRATCH_PDF_KEY && !hasContent) return true;
     const map = getSavedDocsMap();
+    const prev = map[key] || {};
+    const nowTs = Date.now();
+    docState.updatedAt = nowTs;
     map[key] = {
       pdfKey: key,
       pdfName: docState.pdfName || (key === SCRATCH_PDF_KEY ? "Lưới CAD mẫu" : "Bản PDF"),
-      updatedAt: Date.now(),
+      updatedAt: nowTs,
       regionCount: docState.regions ? docState.regions.length : 0,
       inkCount: docState.inks ? docState.inks.length : 0,
       pinCount: docState.pins ? docState.pins.length : 0,
+      cloudPdfPath: docState.cloudPdfPath || prev.cloudPdfPath || null,
+      cloudSyncedAt: prev.cloudSyncedAt || 0,
+      updatedBy: prev.updatedBy || "",
       state: JSON.parse(JSON.stringify(docState))
     };
     return safeLsSet(LS_DOCS_KEY, JSON.stringify(map));
@@ -322,6 +334,9 @@
         showToast("Đã lưu bản hiện tại nhưng bộ nhớ đa bản vẽ sắp đầy — nên xóa bớt bản cũ hoặc xuất JSON", 4200);
       } else if (showMsg) {
         showToast("Đã lưu tự động gắn với bản vẽ hiện tại");
+      }
+      if (isCloudReady() && cloudCfg.autoSync) {
+        scheduleCloudPush();
       }
     } else if (showMsg) {
       showToast("Không lưu được localStorage — hãy xuất file JSON hoặc mã HZN1", 3200);
@@ -2184,7 +2199,15 @@
     }
 
     try {
-      const stored = await loadPdfBlob(pdfKey);
+      let stored = await loadPdfBlob(pdfKey);
+      if ((!stored || !stored.data) && isCloudReady() && entry.cloudPdfPath) {
+        showToast("☁️ Đang tải file PDF gốc từ Supabase Cloud...", 5000);
+        const dlBuf = await downloadPdfFromSupabase(entry.cloudPdfPath);
+        if (dlBuf && dlBuf.byteLength > 0) {
+          await savePdfBlob(dlBuf, entry.pdfName || "cloud.pdf", pdfKey);
+          stored = { pdfKey, data: dlBuf, name: entry.pdfName || "cloud.pdf" };
+        }
+      }
       if (stored && stored.data) {
         await loadPdfBufferInternal(stored.data, stored.name || entry.pdfName);
         closeModal("modalSave");
@@ -2219,6 +2242,9 @@
     if (pdfKey !== SCRATCH_PDF_KEY) {
       await deletePdfBlob(pdfKey);
     }
+    if (isCloudReady()) {
+      cloudDeleteRemoteDoc(pdfKey, entry.cloudPdfPath).catch(() => {});
+    }
 
     if (state.pdfKey === pdfKey) {
       state = createFreshPdfState(state.pdfKey, state.pdfName);
@@ -2251,7 +2277,8 @@
       return '<div class="ckpt-item' + (isCur ? " is-active-doc" : "") + '">' +
         '<div style="min-width:0;flex:1;">' +
           '<strong style="word-break:break-word;">' + escapeHtml(d.pdfName || "Bản PDF") + '</strong>' +
-          (isCur ? '<span class="doc-badge">Đang mở</span>' : '') + '<br>' +
+          (isCur ? '<span class="doc-badge">Đang mở</span>' : '') +
+          ((d.cloudSyncedAt || d.cloudPdfPath) ? '<span class="doc-badge is-cloud" title="Đã đồng bộ Supabase Cloud">☁️</span>' : '') + '<br>' +
           '<small style="color:#94a3b8;">' + (d.regionCount || 0) + ' vùng · ' + (d.inkCount || 0) + ' nét' + (dt ? (' · ' + escapeHtml(dt)) : '') + '</small>' +
         '</div>' +
         '<div style="display:flex;gap:5px;flex-shrink:0;">' +
@@ -3243,6 +3270,437 @@
   }
 
   // =========================================================================
+  // 10B. SUPABASE CLOUD SYNC (ZERO-SDK REST RPC + STORAGE)
+  // =========================================================================
+  const SUPABASE_SETUP_SQL = "-- ============================================================================\n-- Horizon PDF Vector v2.0.7 — Supabase Cloud Sync Setup (Chay 1 lan trong SQL Editor)\n-- ============================================================================\n\n-- 1. Bang luu rieng tung ban ve PDF theo ma phong (room_key)\ncreate table if not exists public.horizon_workspaces (\n  room_key text not null,\n  pdf_key text not null,\n  pdf_name text not null default '',\n  state_json jsonb not null,\n  checkpoints_json jsonb not null default '[]'::jsonb,\n  pdf_storage_path text,\n  updated_at timestamptz not null default now(),\n  updated_by text not null default '',\n  primary key (room_key, pdf_key)\n);\n\n-- Bat RLS va chan truy van bang truc tiep tu anon (chi cho phep qua 3 ham RPC co room_key)\nalter table public.horizon_workspaces enable row level security;\nrevoke all on public.horizon_workspaces from anon, authenticated;\n\n-- 2. RPC: Lay danh sach ban ve thuoc dung ma phong (room_key)\ncreate or replace function public.horizon_list_docs(p_room_key text)\nreturns table (\n  pdf_key text,\n  pdf_name text,\n  state_json jsonb,\n  checkpoints_json jsonb,\n  pdf_storage_path text,\n  updated_at timestamptz,\n  updated_by text\n)\nlanguage plpgsql\nsecurity definer\nset search_path = public\nas $$\nbegin\n  if p_room_key is null or length(trim(p_room_key)) < 4 then\n    raise exception 'Ma phong dong bo (room_key) phai tu 4 ky tu tro len';\n  end if;\n  return query\n    select\n      w.pdf_key,\n      w.pdf_name,\n      w.state_json,\n      w.checkpoints_json,\n      w.pdf_storage_path,\n      w.updated_at,\n      w.updated_by\n    from public.horizon_workspaces w\n    where w.room_key = trim(p_room_key)\n    order by w.updated_at desc;\nend;\n$$;\n\n-- 3. RPC: Luu / cap nhat ban ve cua dung ma phong\ncreate or replace function public.horizon_upsert_doc(\n  p_room_key text,\n  p_pdf_key text,\n  p_pdf_name text,\n  p_state_json jsonb,\n  p_checkpoints_json jsonb default '[]'::jsonb,\n  p_pdf_storage_path text default null,\n  p_updated_by text default ''\n)\nreturns timestamptz\nlanguage plpgsql\nsecurity definer\nset search_path = public\nas $$\ndeclare\n  v_now timestamptz := now();\nbegin\n  if p_room_key is null or length(trim(p_room_key)) < 4 then\n    raise exception 'Ma phong dong bo (room_key) phai tu 4 ky tu tro len';\n  end if;\n  if p_pdf_key is null or length(trim(p_pdf_key)) = 0 then\n    raise exception 'Thieu pdf_key';\n  end if;\n\n  insert into public.horizon_workspaces (\n    room_key, pdf_key, pdf_name, state_json, checkpoints_json,\n    pdf_storage_path, updated_at, updated_by\n  ) values (\n    trim(p_room_key),\n    trim(p_pdf_key),\n    coalesce(p_pdf_name, ''),\n    p_state_json,\n    coalesce(p_checkpoints_json, '[]'::jsonb),\n    p_pdf_storage_path,\n    v_now,\n    coalesce(p_updated_by, '')\n  )\n  on conflict (room_key, pdf_key) do update set\n    pdf_name = excluded.pdf_name,\n    state_json = excluded.state_json,\n    checkpoints_json = excluded.checkpoints_json,\n    pdf_storage_path = coalesce(excluded.pdf_storage_path, horizon_workspaces.pdf_storage_path),\n    updated_at = v_now,\n    updated_by = excluded.updated_by;\n\n  return v_now;\nend;\n$$;\n\n-- 4. RPC: Xoa mot ban ve thuoc dung ma phong\ncreate or replace function public.horizon_delete_doc(\n  p_room_key text,\n  p_pdf_key text\n)\nreturns boolean\nlanguage plpgsql\nsecurity definer\nset search_path = public\nas $$\nbegin\n  if p_room_key is null or length(trim(p_room_key)) < 4 then\n    raise exception 'Ma phong dong bo (room_key) phai tu 4 ky tu tro len';\n  end if;\n  delete from public.horizon_workspaces\n  where room_key = trim(p_room_key) and pdf_key = trim(p_pdf_key);\n  return true;\nend;\n$$;\n\ngrant execute on function public.horizon_list_docs(text) to anon, authenticated;\ngrant execute on function public.horizon_upsert_doc(text, text, text, jsonb, jsonb, text, text) to anon, authenticated;\ngrant execute on function public.horizon_delete_doc(text, text) to anon, authenticated;\n\n-- 5. Storage Bucket luu file PDF goc (tuy chon dong bo PDF giua cac may)\ninsert into storage.buckets (id, name, public)\nvalues ('horizon-pdfs', 'horizon-pdfs', false)\non conflict (id) do nothing;\n\ndrop policy if exists \"horizon_pdfs_select\" on storage.objects;\ncreate policy \"horizon_pdfs_select\" on storage.objects\n  for select to anon, authenticated\n  using (bucket_id = 'horizon-pdfs');\n\ndrop policy if exists \"horizon_pdfs_insert\" on storage.objects;\ncreate policy \"horizon_pdfs_insert\" on storage.objects\n  for insert to anon, authenticated\n  with check (bucket_id = 'horizon-pdfs');\n\ndrop policy if exists \"horizon_pdfs_update\" on storage.objects;\ncreate policy \"horizon_pdfs_update\" on storage.objects\n  for update to anon, authenticated\n  using (bucket_id = 'horizon-pdfs')\n  with check (bucket_id = 'horizon-pdfs');\n\ndrop policy if exists \"horizon_pdfs_delete\" on storage.objects;\ncreate policy \"horizon_pdfs_delete\" on storage.objects\n  for delete to anon, authenticated\n  using (bucket_id = 'horizon-pdfs');\n";
+
+  function detectDeviceLabel() {
+    const ua = (navigator.userAgent || "").toLowerCase();
+    if (/iphone/.test(ua)) return "iPhone";
+    if (/ipad/.test(ua)) return "iPad";
+    if (/sm-n97|note 10|note10/.test(ua)) return "Galaxy Note 10+";
+    if (/android/.test(ua)) return "Android";
+    if (/windows/.test(ua)) return "PC Windows";
+    if (/macintosh|mac os/.test(ua)) return "Mac";
+    return "Thiết bị web";
+  }
+
+  function defaultCloudCfg() {
+    return {
+      enabled: false,
+      url: "",
+      anonKey: "",
+      roomKey: "",
+      deviceName: detectDeviceLabel(),
+      autoSync: true,
+      syncPdf: true,
+      lastSyncAt: 0
+    };
+  }
+
+  function loadCloudCfg() {
+    try {
+      const raw = safeLsGet(LS_CLOUD_KEY);
+      if (raw) {
+        const obj = JSON.parse(raw);
+        if (obj && typeof obj === "object") {
+          cloudCfg = Object.assign(defaultCloudCfg(), obj);
+          return cloudCfg;
+        }
+      }
+    } catch (_) {}
+    cloudCfg = defaultCloudCfg();
+    return cloudCfg;
+  }
+
+  function saveCloudCfg() {
+    if (!cloudCfg) cloudCfg = defaultCloudCfg();
+    safeLsSet(LS_CLOUD_KEY, JSON.stringify(cloudCfg));
+  }
+
+  function normalizeSupabaseUrl(u) {
+    return String(u || "").trim().replace(/\/+$/, "");
+  }
+
+  function isCloudReady() {
+    return !!(cloudCfg && cloudCfg.enabled && cloudCfg.url && cloudCfg.anonKey && cloudCfg.roomKey && cloudCfg.roomKey.length >= 4);
+  }
+
+  function computeRoomFolder(roomKey) {
+    const bytes = new TextEncoder().encode("horizon_room::" + String(roomKey || "").trim());
+    let h1 = 0x811c9dc5;
+    let h2 = 0x01000193;
+    for (let i = 0; i < bytes.length; i++) {
+      h1 ^= bytes[i]; h1 = Math.imul(h1, 0x01000193);
+      h2 ^= (bytes[i] ^ (i & 0xff)); h2 = Math.imul(h2, 0x85ebca6b);
+    }
+    return "rm_" + (h1 >>> 0).toString(16).padStart(8, "0") + (h2 >>> 0).toString(16).padStart(8, "0");
+  }
+
+  function setCloudIndicator(status, title, detail) {
+    const dotClass = status === "ok" ? "status-dot dot-saved"
+      : status === "syncing" ? "status-dot dot-dirty"
+      : status === "err" ? "status-dot dot-err"
+      : "status-dot dot-off";
+    const d1 = $("cloudDot");
+    const d2 = $("cloudModalDot");
+    if (d1) d1.className = dotClass;
+    if (d2) d2.className = dotClass;
+    if (title && $("cloudStatusTitle")) $("cloudStatusTitle").textContent = title;
+    if (detail !== undefined && $("cloudStatusText")) $("cloudStatusText").textContent = detail;
+  }
+
+  function syncCloudModalFields() {
+    if (!cloudCfg) loadCloudCfg();
+    if ($("cloudUrlInput")) $("cloudUrlInput").value = cloudCfg.url || "";
+    if ($("cloudKeyInput")) $("cloudKeyInput").value = cloudCfg.anonKey || "";
+    if ($("cloudRoomInput")) $("cloudRoomInput").value = cloudCfg.roomKey || "";
+    if ($("cloudDeviceInput")) $("cloudDeviceInput").value = cloudCfg.deviceName || detectDeviceLabel();
+    if ($("chkCloudAuto")) $("chkCloudAuto").checked = !!cloudCfg.autoSync;
+    if ($("chkCloudSyncPdf")) $("chkCloudSyncPdf").checked = !!cloudCfg.syncPdf;
+    if ($("cloudSqlBox") && !$("cloudSqlBox").value) $("cloudSqlBox").value = SUPABASE_SETUP_SQL;
+    if (isCloudReady()) {
+      const tStr = cloudCfg.lastSyncAt ? ("Đồng bộ gần nhất: " + new Date(cloudCfg.lastSyncAt).toLocaleTimeString("vi-VN")) : "Đã kết nối sẵn sàng";
+      setCloudIndicator("ok", "Đã kết nối phòng: " + cloudCfg.roomKey, tStr + " · Thiết bị: " + (cloudCfg.deviceName || ""));
+    } else {
+      setCloudIndicator("off", "Chưa kết nối Cloud", "Nhập Project URL, Anon Key, Mã phòng (≥4 ký tự) hoặc dán mã kết nối HZC1 từ máy khác.");
+    }
+  }
+
+  async function fetchWithTimeout(url, options, timeoutMs) {
+    const ctrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, timeoutMs || 15000) : null;
+    try {
+      const opts = Object.assign({}, options || {});
+      if (ctrl) opts.signal = ctrl.signal;
+      return await fetch(url, opts);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  async function supabaseRpc(fnName, payload, timeoutMs) {
+    if (!isCloudReady()) throw new Error("Chưa cấu hình Supabase Cloud");
+    const endpoint = cloudCfg.url + "/rest/v1/rpc/" + fnName;
+    const res = await fetchWithTimeout(endpoint, {
+      method: "POST",
+      headers: {
+        "apikey": cloudCfg.anonKey,
+        "Authorization": "Bearer " + cloudCfg.anonKey,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify(payload || {})
+    }, timeoutMs || 15000);
+    if (!res.ok) {
+      let errMsg = "HTTP " + res.status;
+      try {
+        const j = await res.json();
+        if (j && (j.message || j.error_description || j.hint)) {
+          errMsg = (j.message || j.error_description) + (j.hint ? (" (" + j.hint + ")") : "");
+        }
+      } catch (_) {}
+      throw new Error(errMsg);
+    }
+    const text = await res.text();
+    return text ? JSON.parse(text) : null;
+  }
+
+  async function uploadPdfToSupabase(pdfKey, arrayBuf) {
+    if (!isCloudReady() || !cloudCfg.syncPdf || !arrayBuf || pdfKey === SCRATCH_PDF_KEY) return null;
+    if (arrayBuf.byteLength > CLOUD_MAX_PDF_BYTES) {
+      showToast("File PDF lớn hơn 45MB — chỉ đồng bộ lớp màu (bỏ qua tải file PDF lên Storage)", 4200);
+      return null;
+    }
+    const folder = computeRoomFolder(cloudCfg.roomKey);
+    const path = folder + "/" + sanitizeFilename(pdfKey) + ".pdf";
+    const endpoint = cloudCfg.url + "/storage/v1/object/horizon-pdfs/" + path;
+    const res = await fetchWithTimeout(endpoint, {
+      method: "POST",
+      headers: {
+        "apikey": cloudCfg.anonKey,
+        "Authorization": "Bearer " + cloudCfg.anonKey,
+        "Content-Type": "application/pdf",
+        "x-upsert": "true"
+      },
+      body: new Blob([arrayBuf], { type: "application/pdf" })
+    }, 45000);
+    if (!res.ok) {
+      return null;
+    }
+    return path;
+  }
+
+  async function downloadPdfFromSupabase(storagePath) {
+    if (!isCloudReady() || !storagePath) return null;
+    const endpoint = cloudCfg.url + "/storage/v1/object/horizon-pdfs/" + storagePath;
+    const res = await fetchWithTimeout(endpoint, {
+      method: "GET",
+      headers: {
+        "apikey": cloudCfg.anonKey,
+        "Authorization": "Bearer " + cloudCfg.anonKey
+      }
+    }, 45000);
+    if (!res.ok) return null;
+    return await res.arrayBuffer();
+  }
+
+  async function deletePdfFromSupabase(storagePath) {
+    if (!isCloudReady() || !storagePath) return;
+    try {
+      const endpoint = cloudCfg.url + "/storage/v1/object/horizon-pdfs/" + storagePath;
+      await fetchWithTimeout(endpoint, {
+        method: "DELETE",
+        headers: {
+          "apikey": cloudCfg.anonKey,
+          "Authorization": "Bearer " + cloudCfg.anonKey
+        }
+      }, 15000);
+    } catch (_) {}
+  }
+
+  async function cloudDeleteRemoteDoc(pdfKey, storagePath) {
+    if (!isCloudReady() || !pdfKey) return;
+    await supabaseRpc("horizon_delete_doc", {
+      p_room_key: cloudCfg.roomKey,
+      p_pdf_key: pdfKey
+    });
+    if (storagePath) await deletePdfFromSupabase(storagePath);
+  }
+
+  function scheduleCloudPush() {
+    if (!isCloudReady() || !cloudCfg.autoSync) return;
+    clearTimeout(cloudPushTimer);
+    setCloudIndicator("syncing", "Đang chờ đẩy lên Cloud...");
+    cloudPushTimer = setTimeout(() => {
+      cloudPushDoc(state, { silent: true }).catch(() => {});
+    }, 1800);
+  }
+
+  async function cloudPushDoc(docState, opts) {
+    const o = opts || {};
+    if (!isCloudReady()) {
+      if (!o.silent) showToast("Chưa kết nối Supabase Cloud");
+      return false;
+    }
+    const target = docState || state;
+    if (!target || !target.pdfKey) return false;
+    const hasContent = (target.regions && target.regions.length > 0) ||
+      (target.inks && target.inks.length > 0) ||
+      (target.pins && target.pins.length > 0);
+    if (target.pdfKey === SCRATCH_PDF_KEY && !hasContent) {
+      if (!o.silent) showToast("Chưa có vùng màu hay file PDF để đẩy lên Cloud");
+      return false;
+    }
+    if (cloudBusy && o.silent) return false;
+    cloudBusy = true;
+    setCloudIndicator("syncing", "Đang đẩy dữ liệu lên Supabase...", target.pdfName || "Lưới CAD mẫu");
+    try {
+      const map = getSavedDocsMap();
+      const existing = map[target.pdfKey] || {};
+      let storagePath = target.cloudPdfPath || existing.cloudPdfPath || null;
+
+      // Upload PDF binary once per pdfKey if enabled and not yet uploaded
+      if (cloudCfg.syncPdf && target.pdfKey !== SCRATCH_PDF_KEY && !storagePath) {
+        const blobRec = await loadPdfBlob(target.pdfKey);
+        if (blobRec && blobRec.data) {
+          storagePath = await uploadPdfToSupabase(target.pdfKey, blobRec.data);
+          if (storagePath) target.cloudPdfPath = storagePath;
+        }
+      }
+
+      const docCkpts = getCheckpoints().filter((c) => c.pdfKey === target.pdfKey);
+      const serverTs = await supabaseRpc("horizon_upsert_doc", {
+        p_room_key: cloudCfg.roomKey,
+        p_pdf_key: target.pdfKey,
+        p_pdf_name: target.pdfName || "",
+        p_state_json: target,
+        p_checkpoints_json: docCkpts,
+        p_pdf_storage_path: storagePath,
+        p_updated_by: cloudCfg.deviceName || detectDeviceLabel()
+      });
+
+      const tsMs = serverTs ? Date.parse(serverTs) : Date.now();
+      const syncedMs = isFinite(tsMs) ? tsMs : Date.now();
+      cloudCfg.lastSyncAt = syncedMs;
+      saveCloudCfg();
+
+      const freshMap = getSavedDocsMap();
+      if (freshMap[target.pdfKey]) {
+        freshMap[target.pdfKey].updatedAt = syncedMs;
+        freshMap[target.pdfKey].cloudSyncedAt = syncedMs;
+        if (storagePath) freshMap[target.pdfKey].cloudPdfPath = storagePath;
+        freshMap[target.pdfKey].updatedBy = cloudCfg.deviceName || "";
+        if (freshMap[target.pdfKey].state) {
+          freshMap[target.pdfKey].state.updatedAt = syncedMs;
+          if (storagePath) freshMap[target.pdfKey].state.cloudPdfPath = storagePath;
+        }
+        safeLsSet(LS_DOCS_KEY, JSON.stringify(freshMap));
+      }
+      if (target === state) {
+        state.updatedAt = syncedMs;
+        if (storagePath) state.cloudPdfPath = storagePath;
+        safeLsSet(LS_STATE_KEY, JSON.stringify(state));
+      }
+
+      setCloudIndicator("ok", "Đã đồng bộ: " + cloudCfg.roomKey, "Đẩy lúc " + new Date(syncedMs).toLocaleTimeString("vi-VN") + " · " + (target.pdfName || "Lưới CAD mẫu"));
+      if ($("modalSave") && $("modalSave").classList.contains("is-open")) renderSavedDocs();
+      if (!o.silent) showToast("☁️ Đã đẩy bản vẽ lên Supabase Cloud!");
+      return true;
+    } catch (err) {
+      const msg = err && err.message ? err.message : "Lỗi mạng";
+      setCloudIndicator("err", "Lỗi đồng bộ Cloud", msg);
+      if (!o.silent) showToast("Lỗi đẩy lên Cloud: " + msg, 4500);
+      return false;
+    } finally {
+      cloudBusy = false;
+    }
+  }
+
+  async function cloudPullAll(opts) {
+    const o = opts || {};
+    if (!isCloudReady()) {
+      if (!o.silent) showToast("Chưa kết nối Supabase Cloud");
+      return { ok: false, count: 0 };
+    }
+    if (cloudBusy && o.silent) return { ok: false, count: 0 };
+    cloudBusy = true;
+    if (!o.silent) setCloudIndicator("syncing", "Đang kéo dữ liệu từ Supabase...", "Phòng: " + cloudCfg.roomKey);
+    try {
+      const rows = await supabaseRpc("horizon_list_docs", { p_room_key: cloudCfg.roomKey });
+      const list = Array.isArray(rows) ? rows : [];
+      const map = getSavedDocsMap();
+      let allCkpts = getCheckpoints();
+      let updatedCount = 0;
+      let currentUpdatedFrom = null;
+
+      for (const row of list) {
+        if (!row || !row.pdf_key || !row.state_json) continue;
+        const remoteMs = row.updated_at ? Date.parse(row.updated_at) : Date.now();
+        const localEntry = map[row.pdf_key];
+        const localMs = (localEntry && localEntry.updatedAt) ? localEntry.updatedAt : 0;
+
+        if (o.force || remoteMs > localMs + 1500 || !localEntry) {
+          const stObj = Object.assign({}, row.state_json, {
+            pdfKey: row.pdf_key,
+            pdfName: row.pdf_name || (row.state_json && row.state_json.pdfName) || "",
+            cloudPdfPath: row.pdf_storage_path || (row.state_json && row.state_json.cloudPdfPath) || null,
+            updatedAt: remoteMs
+          });
+          map[row.pdf_key] = {
+            pdfKey: row.pdf_key,
+            pdfName: stObj.pdfName || (row.pdf_key === SCRATCH_PDF_KEY ? "Lưới CAD mẫu" : "Bản PDF"),
+            updatedAt: remoteMs,
+            regionCount: Array.isArray(stObj.regions) ? stObj.regions.length : 0,
+            inkCount: Array.isArray(stObj.inks) ? stObj.inks.length : 0,
+            pinCount: Array.isArray(stObj.pins) ? stObj.pins.length : 0,
+            cloudPdfPath: stObj.cloudPdfPath,
+            cloudSyncedAt: remoteMs,
+            updatedBy: row.updated_by || "",
+            state: stObj
+          };
+          // Merge checkpoints for this PDF
+          if (Array.isArray(row.checkpoints_json)) {
+            allCkpts = allCkpts.filter((c) => c.pdfKey !== row.pdf_key);
+            row.checkpoints_json.forEach((ck) => {
+              if (ck && ck.payload) allCkpts.push(Object.assign({}, ck, { pdfKey: row.pdf_key }));
+            });
+          }
+          updatedCount++;
+
+          // If this is the currently open PDF and user is idle (not mid-stroke/dirty), live-refresh canvas!
+          const canApplyLive = (row.pdf_key === state.pdfKey) && (o.force || (!isDirty && draftPoints.length === 0 && !gestureState));
+          if (canApplyLive) {
+            const res = normalizeProjectState(stObj);
+            state = res.normalized;
+            state.updatedAt = remoteMs;
+            state.cloudPdfPath = stObj.cloudPdfPath;
+            safeLsSet(LS_STATE_KEY, JSON.stringify(state));
+            updateDarkBtn();
+            updateSpenUiFromState();
+            updateLabelBtn();
+            updateScaleStrip();
+            renderAll();
+            currentUpdatedFrom = row.updated_by || "thiết bị khác";
+          }
+        }
+      }
+
+      if (updatedCount > 0) {
+        safeLsSet(LS_DOCS_KEY, JSON.stringify(map));
+        safeLsSet(LS_CKPT_KEY, JSON.stringify(allCkpts.slice(0, 40)));
+      }
+
+      cloudCfg.lastSyncAt = Date.now();
+      saveCloudCfg();
+      setCloudIndicator("ok", "Đã đồng bộ: " + cloudCfg.roomKey, "Kéo lúc " + new Date(cloudCfg.lastSyncAt).toLocaleTimeString("vi-VN") + " · " + list.length + " bản vẽ trên Cloud");
+
+      if ($("modalSave") && $("modalSave").classList.contains("is-open")) {
+        renderSavedDocs();
+        renderCheckpoints();
+      }
+
+      if (currentUpdatedFrom) {
+        showToast("☁️ Đã cập nhật bản vẽ mới nhất từ " + currentUpdatedFrom, 3200);
+      } else if (!o.silent) {
+        showToast("☁️ Đã kéo xong " + list.length + " bản vẽ từ Cloud (cập nhật " + updatedCount + ")", 3200);
+      } else if (o.onBoot && list.length > 0 && state.pdfKey === SCRATCH_PDF_KEY && state.regions.length === 0) {
+        showToast("☁️ Có " + list.length + " bản vẽ trên Cloud — mở 💾 Lưu để chọn", 4200);
+      }
+      return { ok: true, count: list.length, updatedCount };
+    } catch (err) {
+      const msg = err && err.message ? err.message : "Lỗi kết nối";
+      setCloudIndicator("err", "Không kéo được từ Cloud", msg);
+      if (!o.silent) showToast("Lỗi kéo từ Cloud: " + msg, 4500);
+      return { ok: false, count: 0, error: msg };
+    } finally {
+      cloudBusy = false;
+    }
+  }
+
+  function encodeCloudLink(cfg) {
+    const c = cfg || cloudCfg || defaultCloudCfg();
+    const clean = {
+      url: normalizeSupabaseUrl(c.url),
+      anonKey: String(c.anonKey || "").trim(),
+      roomKey: String(c.roomKey || "").trim(),
+      autoSync: !!c.autoSync,
+      syncPdf: !!c.syncPdf
+    };
+    if (!clean.url || !clean.anonKey || clean.roomKey.length < 4) {
+      throw new Error("Cần nhập đủ URL, Anon Key và Mã phòng (≥4 ký tự) trước");
+    }
+    const raw = encodeBase64Utf8(JSON.stringify(clean));
+    return "HZC1:" + raw.slice(5);
+  }
+
+  function decodeCloudLink(code) {
+    const clean = String(code || "").trim();
+    if (!clean.startsWith("HZC1:")) throw new Error("Mã kết nối phải bắt đầu bằng HZC1:");
+    const jsonStr = decodeBase64Utf8("HZN1:" + clean.slice(5));
+    const obj = JSON.parse(jsonStr);
+    if (!obj || !obj.url || !obj.anonKey || !obj.roomKey || String(obj.roomKey).trim().length < 4) {
+      throw new Error("Mã HZC1 thiếu thông tin kết nối");
+    }
+    return {
+      url: normalizeSupabaseUrl(obj.url),
+      anonKey: String(obj.anonKey).trim(),
+      roomKey: String(obj.roomKey).trim(),
+      autoSync: obj.autoSync !== undefined ? !!obj.autoSync : true,
+      syncPdf: obj.syncPdf !== undefined ? !!obj.syncPdf : true
+    };
+  }
+
+  function startCloudAutoPoll() {
+    clearInterval(cloudPollTimer);
+    if (!isCloudReady() || !cloudCfg.autoSync) return;
+    cloudPollTimer = setInterval(() => {
+      if (document.visibilityState === "visible" && navigator.onLine !== false && !isDirty && draftPoints.length === 0 && !gestureState) {
+        cloudPullAll({ silent: true }).catch(() => {});
+      }
+    }, 20000);
+  }
+
+  // =========================================================================
   // 11. MODALS, SEARCH, LABEL MODE & BOOT
   // =========================================================================
   function openModal(id) { $(id).classList.add("is-open"); }
@@ -3324,6 +3782,112 @@
     $("btnDeleteMenu").addEventListener("click", () => openModal("modalDelete"));
     $("btnSave").addEventListener("click", () => { renderSavedDocs(); renderCheckpoints(); openModal("modalSave"); });
     $("btnDrawExport").addEventListener("click", openDrawExportModal);
+    $("btnCloud").addEventListener("click", () => { syncCloudModalFields(); openModal("modalCloud"); });
+
+    // Supabase Cloud modal controls
+    $("btnToggleCloudKey").addEventListener("click", () => {
+      const inp = $("cloudKeyInput");
+      inp.type = (inp.type === "password") ? "text" : "password";
+    });
+    $("btnCloudToggleSql").addEventListener("click", () => {
+      $("cloudSqlBox").value = SUPABASE_SETUP_SQL;
+      $("cloudSqlWrap").classList.toggle("is-open");
+    });
+    $("btnCloudCopySql").addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(SUPABASE_SETUP_SQL);
+        showToast("Đã copy đoạn SQL cài đặt Supabase!");
+      } catch (_) {
+        $("cloudSqlBox").select();
+        showToast("Hãy bôi đen & copy đoạn SQL bên dưới");
+      }
+    });
+    $("btnCloudTestSave").addEventListener("click", async () => {
+      const url = normalizeSupabaseUrl($("cloudUrlInput").value);
+      const anonKey = ($("cloudKeyInput").value || "").trim();
+      const roomKey = ($("cloudRoomInput").value || "").trim();
+      const deviceName = ($("cloudDeviceInput").value || "").trim() || detectDeviceLabel();
+      if (!url || !/^https?:\/\//i.test(url)) { showToast("Supabase Project URL không hợp lệ"); return; }
+      if (!anonKey) { showToast("Vui lòng nhập Supabase Anon Key"); return; }
+      if (roomKey.length < 4) { showToast("Mã phòng / dự án cần tối thiểu 4 ký tự"); return; }
+      cloudCfg = Object.assign(defaultCloudCfg(), {
+        enabled: true,
+        url,
+        anonKey,
+        roomKey,
+        deviceName,
+        autoSync: $("chkCloudAuto").checked,
+        syncPdf: $("chkCloudSyncPdf").checked,
+        lastSyncAt: 0
+      });
+      saveCloudCfg();
+      const res = await cloudPullAll({ silent: false });
+      if (res.ok) {
+        startCloudAutoPoll();
+        // Push local work if we have regions/PDF not yet on cloud
+        if (state.pdfKey !== SCRATCH_PDF_KEY || state.regions.length > 0 || state.inks.length > 0) {
+          await cloudPushDoc(state, { silent: true });
+        }
+        syncCloudModalFields();
+      } else {
+        cloudCfg.enabled = false;
+        saveCloudCfg();
+      }
+    });
+    $("btnCloudPush").addEventListener("click", () => cloudPushDoc(state, { silent: false }));
+    $("btnCloudPull").addEventListener("click", () => cloudPullAll({ silent: false, force: true }));
+    $("btnCloudDisconnect").addEventListener("click", () => {
+      if (!window.confirm("Ngắt kết nối Supabase Cloud trên thiết bị này? (Dữ liệu đã lưu cục bộ vẫn giữ nguyên)")) return;
+      clearInterval(cloudPollTimer);
+      clearTimeout(cloudPushTimer);
+      cloudCfg.enabled = false;
+      saveCloudCfg();
+      syncCloudModalFields();
+      showToast("Đã ngắt kết nối Cloud trên thiết bị này");
+    });
+    $("btnCloudGenLink").addEventListener("click", async () => {
+      try {
+        const tmpCfg = {
+          url: $("cloudUrlInput").value,
+          anonKey: $("cloudKeyInput").value,
+          roomKey: $("cloudRoomInput").value,
+          autoSync: $("chkCloudAuto").checked,
+          syncPdf: $("chkCloudSyncPdf").checked
+        };
+        const code = encodeCloudLink(tmpCfg);
+        $("cloudLinkBox").value = code;
+        try { await navigator.clipboard.writeText(code); showToast("Đã tạo & copy mã HZC1 — gửi sang máy khác để nối nhanh!"); }
+        catch (_) { showToast("Đã tạo mã HZC1 trong ô bên dưới"); }
+      } catch (err) {
+        showToast(err.message, 3500);
+      }
+    });
+    $("btnCloudApplyLink").addEventListener("click", async () => {
+      try {
+        const parsed = decodeCloudLink($("cloudLinkBox").value);
+        cloudCfg = Object.assign(defaultCloudCfg(), parsed, {
+          enabled: true,
+          deviceName: ($("cloudDeviceInput").value || "").trim() || detectDeviceLabel()
+        });
+        saveCloudCfg();
+        syncCloudModalFields();
+        const res = await cloudPullAll({ silent: false, force: true });
+        if (res.ok) startCloudAutoPoll();
+      } catch (err) {
+        showToast("Lỗi mã HZC1: " + err.message, 4000);
+      }
+    });
+    window.addEventListener("focus", () => {
+      if (isCloudReady() && cloudCfg.autoSync && !isDirty && draftPoints.length === 0 && !gestureState) {
+        cloudPullAll({ silent: true }).catch(() => {});
+      }
+    });
+    window.addEventListener("online", () => {
+      if (isCloudReady() && cloudCfg.autoSync) {
+        if (isDirty) cloudPushDoc(state, { silent: true }).catch(() => {});
+        else cloudPullAll({ silent: true }).catch(() => {});
+      }
+    });
     $("btnNotes").addEventListener("click", () => openNotesModal(null));
     $("btnSpen").addEventListener("click", () => { updateSpenUiFromState(); openModal("modalSpen"); });
     $("btnSearchToggle").addEventListener("click", () => {
@@ -3747,7 +4311,7 @@
 
   // Expose safe read/debug API for automated QA agents
   window.__HORIZON_DEBUG__ = {
-    version: "2.0.6",
+    version: "2.0.7",
     getState: () => JSON.parse(JSON.stringify(state)),
     getMetrics: () => ({
       pdfKey: state.pdfKey,
@@ -3786,6 +4350,11 @@
     openDrawExportModal,
     buildDrawPdfBytes,
     buildPdfFromJpegPages,
+    getCloudConfig: () => Object.assign({}, cloudCfg || defaultCloudCfg(), { anonKey: (cloudCfg && cloudCfg.anonKey) ? "***" : "" }),
+    encodeCloudLink,
+    decodeCloudLink,
+    cloudPushDoc,
+    cloudPullAll,
     showAllLayers,
     resetAll: () => {
       state = createInitialState();
@@ -3880,6 +4449,14 @@
         }
       }
     } catch (_) { /* Keep fallback grid cleanly */ }
+
+    // Initialize Supabase Cloud Sync if configured on this device
+    loadCloudCfg();
+    syncCloudModalFields();
+    if (isCloudReady() && cloudCfg.autoSync) {
+      cloudPullAll({ silent: true, onBoot: true }).catch(() => {});
+      startCloudAutoPoll();
+    }
   }
 
   try {

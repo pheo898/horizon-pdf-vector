@@ -7,7 +7,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#0f172a">
 <title>Horizon PDF Vector — Đa Lớp &amp; S Pen</title>
-<link rel="stylesheet" href="./styles.css?v=2.0.6">
+<link rel="stylesheet" href="./styles.css?v=2.0.7">
 </head>
 <body>
 
@@ -33,6 +33,9 @@
 
     <button id="btnSave" type="button" title="Lưu & Mở lại dự án">
       <span class="status-dot dot-saved" id="saveDot"></span> 💾 Lưu
+    </button>
+    <button id="btnCloud" type="button" title="Đồng bộ đám mây Supabase giữa nhiều thiết bị">
+      <span class="status-dot dot-off" id="cloudDot"></span> ☁️ Cloud
     </button>
     <button id="btnDrawExport" type="button" title="Xuất file PDF hoặc in bản vẽ hiện tại (Ctrl+P)">🖨️ In / PDF</button>
     <button id="btnNotes" type="button" title="Ghi chú theo màu">📋 Ghi chú</button>
@@ -268,7 +271,7 @@
 <div id="modalSave" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="modalSaveTitle">
   <div class="modal-card">
     <div class="modal-head">
-      <h3 id="modalSaveTitle">💾 Lưu &amp; Mở lại dự án (3 tầng) <small style="color:#38bdf8;font-weight:500;font-size:11px;">v2.0.6</small></h3>
+      <h3 id="modalSaveTitle">💾 Lưu &amp; Mở lại dự án (3 tầng) <small style="color:#38bdf8;font-weight:500;font-size:11px;">v2.0.7</small></h3>
       <button class="modal-close" data-close="modalSave" type="button">✕</button>
     </div>
     <div class="modal-body">
@@ -506,6 +509,88 @@
   </div>
 </div>
 
+<!-- Supabase Cloud Sync Modal -->
+<div id="modalCloud" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="modalCloudTitle">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3 id="modalCloudTitle">☁️ Đồng bộ đa thiết bị (Supabase)</h3>
+      <button class="modal-close" data-close="modalCloud" type="button">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="toggle-row">
+        <div class="t-text">
+          <strong id="cloudStatusTitle">Chưa kết nối Cloud</strong>
+          <small id="cloudStatusText">Nhập thông tin dự án Supabase bên dưới hoặc dán mã kết nối HZC1 từ máy khác.</small>
+        </div>
+        <span class="status-dot dot-off" id="cloudModalDot" style="width:11px;height:11px;"></span>
+      </div>
+
+      <div class="form-row">
+        <label for="cloudUrlInput">Supabase Project URL</label>
+        <input type="url" id="cloudUrlInput" placeholder="https://xxxxx.supabase.co" autocomplete="off">
+      </div>
+
+      <div class="form-row">
+        <label for="cloudKeyInput">Supabase Publishable / Anon Key</label>
+        <div style="display:flex;gap:6px;">
+          <input type="password" id="cloudKeyInput" placeholder="eyJhbGciOi... hoặc sb_publishable_..." style="flex:1;" autocomplete="off">
+          <button id="btnToggleCloudKey" type="button" title="Hiện/ẩn key">👁️</button>
+        </div>
+      </div>
+
+      <div class="form-grid-2">
+        <div class="form-row">
+          <label for="cloudRoomInput">Mã phòng / Dự án (bí mật, ≥4 ký tự)</label>
+          <input type="text" id="cloudRoomInput" placeholder="VD: horizon-h2-2026" autocomplete="off">
+        </div>
+        <div class="form-row">
+          <label for="cloudDeviceInput">Tên thiết bị này</label>
+          <input type="text" id="cloudDeviceInput" placeholder="VD: PC Công trường">
+        </div>
+      </div>
+
+      <div class="form-grid-2">
+        <div class="toggle-row" style="padding:7px 9px;">
+          <div class="t-text"><strong>Tự động đồng bộ</strong><small>Đẩy khi vẽ &amp; kéo khi mở</small></div>
+          <input type="checkbox" id="chkCloudAuto" checked>
+        </div>
+        <div class="toggle-row" style="padding:7px 9px;">
+          <div class="t-text"><strong>Đồng bộ cả file PDF</strong><small>Tải PDF tự động qua máy khác</small></div>
+          <input type="checkbox" id="chkCloudSyncPdf" checked>
+        </div>
+      </div>
+
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button id="btnCloudTestSave" class="btn-primary" type="button">🔌 Lưu &amp; Kiểm tra kết nối</button>
+        <button id="btnCloudPush" class="btn-success" type="button">⬆️ Đẩy lên Cloud</button>
+        <button id="btnCloudPull" type="button">⬇️ Kéo từ Cloud</button>
+        <button id="btnCloudDisconnect" class="btn-danger" type="button">Ngắt kết nối</button>
+      </div>
+
+      <div class="form-row">
+        <label>🔗 Nối nhanh sang điện thoại / máy khác (mã HZC1)</label>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button id="btnCloudGenLink" type="button">📋 Tạo &amp; Copy mã HZC1</button>
+          <button id="btnCloudApplyLink" type="button">📥 Nối từ mã HZC1</button>
+          <button id="btnCloudToggleSql" type="button">📜 Xem SQL cài Supabase</button>
+        </div>
+        <textarea id="cloudLinkBox" rows="2" placeholder="Dán mã HZC1:... gửi từ PC sang điện thoại rồi bấm Nối từ mã HZC1..." style="margin-top:4px;font-size:11px;font-family:monospace;"></textarea>
+      </div>
+
+      <div id="cloudSqlWrap" class="form-row">
+        <label style="display:flex;justify-content:space-between;align-items:center;">
+          <span>Chạy 1 lần trong Supabase → SQL Editor</span>
+          <button id="btnCloudCopySql" class="btn-primary" type="button" style="padding:4px 8px;font-size:11px;">📋 Copy SQL</button>
+        </label>
+        <textarea id="cloudSqlBox" rows="7" readonly style="font-size:10.5px;font-family:monospace;"></textarea>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn-primary" data-close="modalCloud">Đóng</button>
+    </div>
+  </div>
+</div>
+
 <!-- Print Sheet Container (hidden on screen, shown only when printing Draw view) -->
 <div id="printSheet" aria-hidden="true">
   <img id="printSheetImg" alt="Bản in mặt bằng">
@@ -517,6 +602,6 @@
 <!-- Toast Notification -->
 <div id="toast" role="status" aria-live="polite"></div>
 
-<script src="./app.js?v=2.0.6"></script>
+<script src="./app.js?v=2.0.7"></script>
 </body>
 </html>
