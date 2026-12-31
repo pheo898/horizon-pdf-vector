@@ -1000,9 +1000,93 @@ body.dark-cad #pdfHiResCanvas {
   .tool-btn .t-ico { font-size: 14px; }
 }
 
+/* === Export Preview & Print Sheet === */
+.export-preview-wrap {
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  min-height: 120px;
+  max-height: 210px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: 4px;
+}
+
+.export-preview-wrap canvas {
+  max-width: 100%;
+  max-height: 200px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  display: block;
+}
+
+#printSheet {
+  display: none;
+}
+
 @media print {
-  #topBar, #bottomDock, #hudTopRight, #scaleStrip, .float-action-bar, .modal-overlay, #toast { display: none !important; }
-  #viewSplit { position: static; display: block !important; overflow: visible; background: #fff; }
-  .split-grid { display: block; overflow: visible; }
-  .split-card { page-break-inside: avoid; margin-bottom: 16px; border: 1px solid #999; }
+  @page {
+    margin: 8mm;
+  }
+  html, body {
+    width: auto !important;
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+  #topBar, #bottomDock, #hudTopRight, #scaleStrip, .float-action-bar, .modal-overlay, #toast,
+  #emptyBanner, #searchBar, #loupeWrap, #crosshairOverlay, #legendFloat, #dropOverlay {
+    display: none !important;
+  }
+  body.printing-draw #appShell {
+    display: none !important;
+  }
+  body.printing-draw #printSheet {
+    display: block !important;
+    width: 100%;
+    text-align: center;
+    background: #ffffff;
+  }
+  body.printing-draw #printSheetImg {
+    display: block;
+    max-width: 100%;
+    max-height: 96vh;
+    width: auto;
+    height: auto;
+    margin: 0 auto;
+    object-fit: contain;
+  }
+  body:not(.printing-draw) #appShell {
+    position: static !important;
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+  body:not(.printing-draw) #workspace {
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+  body:not(.printing-draw) #stage {
+    display: none !important;
+  }
+  body:not(.printing-draw) #viewSplit {
+    position: static !important;
+    display: block !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+  .split-grid {
+    display: block !important;
+    overflow: visible !important;
+  }
+  .split-card {
+    page-break-inside: avoid;
+    break-inside: avoid;
+    margin-bottom: 16px;
+    border: 1px solid #999;
+  }
 }
