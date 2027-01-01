@@ -1,4 +1,4 @@
-# HƯỚNG DẪN SỬ DỤNG HORIZON PDF VECTOR — ĐA LỚP & S PEN (v2.0.21)
+# HƯỚNG DẪN SỬ DỤNG HORIZON PDF VECTOR — ĐA LỚP & S PEN (v2.0.22)
 
 Tài liệu hướng dẫn thao tác nhanh cho Ban chỉ huy công trường, Kỹ thuật thi công, QA/QC, Hành chính – Nhân sự, QS/Kế toán và Ban QLDA/Tổng thầu.
 
@@ -55,3 +55,10 @@ Bấm nút vai trò ở góc trên cùng bên phải (mặc định **👑 Chỉ
 ## 4. Đồng bộ nhiều thiết bị (Supabase Cloud) & iPhone (iOS)
 - **Cloud (`☁️ Cloud`):** Chạy kịch bản `SUPABASE_SETUP.sql` trên dự án Supabase, nhập `URL`, `Anon Key` và `Mã phòng bí mật`. Dùng nút sao chép mã nối nhanh `HZC1:...` để gửi cho máy điện thoại/tablet khác kết nối trong 1 lần dán.
 - **iPhone / iPad:** Khi xuất PDF hoặc CSV, dùng nút **Lưu vào Tệp / Gửi Zalo** trong hộp thoại hiện ra để lưu thẳng về máy.
+
+
+### D. Chấm công nhanh Tổ công nhật tuyển ngoài (`🚌 Tổ tuyển ngoài`)
+1. Trong tab **👷 Công nhật**, bấm **🚌 Tổ tuyển ngoài** (hoặc **➕ Chấm công tổ tuyển ngoài**).
+2. Tải ảnh chụp tập thể **🌅 Ảnh Vào ca** và **🌇 Ảnh Tan ca** (tự đóng dấu ngày–giờ–tên tổ).
+3. Chọn **🔵 Chấm Thợ** hoặc **🟠 Chấm Phụ** rồi chạm trực tiếp lên từng người trên ảnh (hoặc bấm **✨ Tự đếm mặt**) → hệ thống tự đếm số Thợ chính, số Phụ và quân số Tan ca.
+4. Nhập giờ Vào ca – Tan ca & giờ nghỉ trưa → tự tính **Tổng giờ làm/người**, **Giờ thường**, **Giờ tăng ca (OT)**, tổng giờ công cả tổ và **Thành tiền** theo 2 đơn giá Thợ / Phụ. Hỗ trợ đẩy sang phiếu năng suất, Copy Zalo và xuất CSV.

@@ -76,3 +76,10 @@ Chưa có trình duyệt headless / Node.js trong môi trường đóng gói, n�
 ## Kiểm thử v2.0.21 — Bộ 58 định mức nền móng & sàn hầm (TT 38/2026/TT-BXD)
 - [ ] Mở tab `👷 Công nhật` → `📘 Bảng định mức`: kiểm tra tiêu đề `TT 38/2026/TT-BXD`, bộ lọc 8 nhóm công tác (tổng 58 định mức).
 - [ ] Lọc nhóm `2. Cốt thép Đài móng & Móng bè` và `3. Cốt thép Sàn hầm, Dầm & Cột/Vách`, bấm `➕ Chấm công` trên các mục có đơn vị `kg`, `mối`, `lỗ`, `cái` → kiểm tra nạp đúng đơn vị và định mức.
+
+
+## Kiểm thử v2.0.22 — Chấm công Tổ công nhật tuyển ngoài
+- [ ] Trong tab `👷 Công nhật`, bấm `🚌 Tổ tuyển ngoài` → tải ảnh **🌅 Vào ca**, chấm 3 Thợ (`🔵`) + 2 Phụ (`🟠`) → kiểm tra tự điền `3 Thợ`, `2 Phụ`.
+- [ ] Chuyển sang **🌇 Ảnh Tan ca**, tải ảnh tan ca, chấm đếm người → kiểm tra quân số tan ca tự cập nhật.
+- [ ] Đổi giờ vào `07:00` – ra `19:00` (nghỉ trưa `1h`) → kiểm tra tự tính `11 tiếng` (`8h thường + 3h OT`), tổng giờ công tổ và thành tiền Thợ/Phụ.
+- [ ] Lưu và kiểm tra thẻ hiển thị trên `#externalCrewBoard`, bấm `🔄 Năng suất`, `📋 Copy Zalo tổ ngoài`, `⬇️ CSV tổ ngoài`.

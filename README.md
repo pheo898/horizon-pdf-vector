@@ -88,3 +88,9 @@ Hãy chỉ sửa đúng file/khối liên quan (hoặc đưa patch rõ ràng) ch
 - **Cập nhật chuẩn pháp lý mới nhất:** chuyển toàn bộ hệ thống định mức tham chiếu từ TT 12/2021/TT-BXD sang **Thông tư 38/2026/TT-BXD** (hiệu lực 01/07/2026).
 - **Mở rộng từ 25 lên 58 đầu mục định mức chuyên sâu (8 nhóm)** cho nền móng & sàn hầm nhà cao tầng: Đào đất/Phá đầu cọc/Barrette, **Cốt thép Đài móng & Móng bè** (tách ĐK ≤10/≤18/>18 mm, gia công bãi vs lắp dựng hố móng, Coupler), **Cốt thép Sàn hầm/Dầm/Cột vách** (tách ĐK ≤10/≤18/>18 mm, thép kê chân chó sàn 2 lớp, khoan cấy Epoxy, nắn chỉnh thép chờ), Cốp pha/Shoring/Giáo chống, Bê tông & Hardener, Chống thấm Waterstop/Swellstop/Màng khò, và Xử lý Defect/Bàn giao mặt bằng.
 - **Bộ lọc nhóm công tác (`#normRefGroupFilter`):** lọc nhanh trong hộp thoại **📘 Bảng định mức** và bổ sung đủ đơn vị tính (`lỗ`, `mối`, `cái`, `đầu cọc`).
+
+
+## Cập nhật v2.0.22 — Chấm công Tổ công nhật tuyển ngoài bằng ảnh đếm Thợ / Phụ
+- **Đếm người trực tiếp trên ảnh chụp Vào ca / Tan ca (`🚌 Tổ tuyển ngoài`):** chạm/click lên từng người trên ảnh để chấm **🔵 Thợ chính** (`T1, T2...`) và **🟠 Phụ** (`P1, P2...`), hỗ trợ **✨ Tự đếm mặt (`FaceDetector`)** và tự đóng dấu ngày–giờ–tên tổ lên ảnh.
+- **Tự tổng hợp giờ làm & giờ tăng ca (OT):** tự tính tổng số tiếng làm việc từ giờ Vào–Tan ca trừ nghỉ trưa, tách rõ **giờ thường** và **giờ tăng ca (OT)** (cho phép nhập riêng số Thợ/Phụ ở lại tăng ca), tự tính tổng người-giờ, tổng công quy lương và thành tiền theo 2 đơn giá Thợ chính / Phụ.
+- **Tích hợp đầy đủ trong tab `👷 Công nhật`:** hiển thị bảng tổ tuyển ngoài kèm cặp ảnh Vào/Tan ca, đẩy 1 chạm sang phiếu năng suất, **📋 Copy Zalo tổ ngoài** và **⬇️ CSV tổ ngoài**.

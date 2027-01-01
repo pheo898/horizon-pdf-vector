@@ -7,7 +7,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#0f172a">
 <title>Horizon PDF Vector — Đa Lớp &amp; S Pen</title>
-<link rel="stylesheet" href="./styles.css?v=2.0.21">
+<link rel="stylesheet" href="./styles.css?v=2.0.22">
 </head>
 <body>
 
@@ -293,6 +293,7 @@
           <button id="btnLaborPhotoCheck" class="btn-primary" type="button" title="Chấm công trực quan bằng ảnh Vào ca / Tan ca và tách công nhân từ ảnh chụp cả tổ">📷 Chấm công ảnh</button>
           <button id="btnLaborWorkerDir" type="button" title="Quản lý danh bạ công nhân kèm ảnh chân dung và đơn giá công">👥 Danh bạ CN</button>
           <button id="btnLaborMonthlyMatrix" type="button" title="Xem bảng tổng hợp chấm công theo tháng (ma trận 31 ngày × từng công nhân) và tính lương tháng">📅 Tổng hợp tháng</button>
+          <button id="btnLaborExtCrew" class="btn-primary" type="button" title="Chấm công nhanh theo tổ công nhật tuyển ngoài: đếm số Thợ/Phụ từ ảnh chụp Vào ca &amp; Tan ca, tự tính tổng giờ làm &amp; giờ tăng ca">🚌 Tổ tuyển ngoài</button>
           <div class="date-nav-group">
             <button id="btnLaborPrevDay" class="btn-icon" type="button" title="Ngày hôm trước">◀</button>
             <input type="date" id="laborDateInput" aria-label="Chọn ngày công nhật">
@@ -317,6 +318,7 @@
       <div class="panel-scroll">
         <div class="kpi-strip" id="laborKpiStrip"></div>
         <div class="att-board-card" id="laborAttendanceBoard"></div>
+        <div class="ec-board-card" id="externalCrewBoard"></div>
         <div class="labor-eff-card" id="laborTeamBench"></div>
         <div class="labor-list" id="laborList"></div>
       </div>
@@ -407,7 +409,7 @@
 <div id="modalSave" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="modalSaveTitle">
   <div class="modal-card">
     <div class="modal-head">
-      <h3 id="modalSaveTitle">💾 Lưu &amp; Mở lại dự án (3 tầng) <small style="color:#38bdf8;font-weight:500;font-size:11px;">v2.0.21</small></h3>
+      <h3 id="modalSaveTitle">💾 Lưu &amp; Mở lại dự án (3 tầng) <small style="color:#38bdf8;font-weight:500;font-size:11px;">v2.0.22</small></h3>
       <button class="modal-close" data-close="modalSave" type="button">✕</button>
     </div>
     <div class="modal-body">
@@ -1266,7 +1268,7 @@
 <div id="modalUserGuide" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="modalUserGuideTitle">
   <div class="modal-card" style="max-width:820px;">
     <div class="modal-head">
-      <h3 id="modalUserGuideTitle">📖 Hướng dẫn sử dụng Horizon PDF Vector v2.0.21</h3>
+      <h3 id="modalUserGuideTitle">📖 Hướng dẫn sử dụng Horizon PDF Vector v2.0.22</h3>
       <button class="modal-close" data-close="modalUserGuide" type="button">✕</button>
     </div>
     <div class="modal-body">
@@ -1285,6 +1287,151 @@
   </div>
 </div>
 
+<!-- External Day-Labor Crew Photo Headcount & Shift Hours Modal (v2.0.22) -->
+<div id="modalExternalCrew" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="modalExtCrewTitle">
+  <div class="modal-card" style="max-width:980px;width:96vw;">
+    <div class="modal-head">
+      <h3 id="modalExtCrewTitle">🚌 Chấm công Tổ công nhật tuyển ngoài (Đếm người trên ảnh Vào ca / Tan ca)</h3>
+      <button class="modal-close" data-close="modalExternalCrew" type="button">✕</button>
+    </div>
+    <div class="modal-body">
+      <input type="hidden" id="ecEditId" value="">
+      <div class="form-grid-3">
+        <div class="form-row">
+          <label for="ecDateInput">Ngày làm việc *</label>
+          <input type="date" id="ecDateInput">
+        </div>
+        <div class="form-row">
+          <label for="ecTeamNameInput">Tên tổ / Cai thầu tuyển ngoài *</label>
+          <input type="text" id="ecTeamNameInput" placeholder="VD: Tổ công nhật anh Tuấn (tuyển ngoài)">
+        </div>
+        <div class="form-row">
+          <label for="ecWorkDescInput">Công việc phụ trách hôm nay</label>
+          <input type="text" id="ecWorkDescInput" placeholder="VD: Tháo cốp pha Bể 3, dọn vệ sinh, đục tẩy...">
+        </div>
+      </div>
+
+      <div class="ec-modal-grid">
+        <!-- Left: Interactive Photo Headcount Canvas -->
+        <div style="display:flex;flex-direction:column;gap:7px;">
+          <div class="pa-toolbar">
+            <button type="button" id="btnEcShiftIn" class="preset-btn is-active">🌅 Ảnh Vào ca (<span id="ecInCntBadge">0</span>)</button>
+            <button type="button" id="btnEcShiftOut" class="preset-btn">🌇 Ảnh Tan ca (<span id="ecOutCntBadge">0</span>)</button>
+            <label for="ecPhotoInput" class="btn-primary" style="cursor:pointer;padding:5px 9px;border-radius:7px;font-size:11.5px;display:inline-flex;align-items:center;gap:4px;">
+              📸 Chụp / Tải ảnh tổ
+            </label>
+            <input type="file" id="ecPhotoInput" accept="image/*" style="display:none;">
+          </div>
+          <div class="pa-toolbar">
+            <button type="button" id="btnEcMarkSkilled" class="preset-btn is-active" title="Chấm lên ảnh để đếm Thợ chính (màu xanh dương)">🔵 Chấm Thợ</button>
+            <button type="button" id="btnEcMarkHelper" class="preset-btn" title="Chấm lên ảnh để đếm Phụ (màu vàng cam)">🟠 Chấm Phụ</button>
+            <button type="button" id="btnEcAutoCount" title="Tự nhận diện khuôn mặt để đếm người trên ảnh">✨ Tự đếm mặt</button>
+            <button type="button" id="btnEcUndoDot" title="Xóa chấm vừa đặt">↩️ Lùi</button>
+            <button type="button" id="btnEcClearDots" class="btn-danger" title="Xóa toàn bộ chấm đếm trên ảnh ca đang chọn">🗑️ Xóa chấm</button>
+          </div>
+          <div class="ec-canvas-wrap">
+            <canvas id="ecCountCanvas"></canvas>
+            <div id="ecEmptyHint" class="pa-empty-hint">
+              <div style="font-size:26px;margin-bottom:5px;">📸</div>
+              <strong>Chưa có ảnh chụp tổ cho ca này</strong>
+              <span>Tải ảnh <b>Vào ca</b> hoặc <b>Tan ca</b>, sau đó chạm/click trực tiếp lên từng người trên ảnh để tự động đếm <b>Thợ chính</b> &amp; <b>Phụ</b>.</span>
+            </div>
+          </div>
+          <small style="color:#94a3b8;font-size:11px;">
+            💡 Chấm <b>🔵 Xanh dương = Thợ chính</b>, <b>🟠 Vàng cam = Phụ</b>. Ảnh tự đóng dấu ngày–giờ–tên tổ; số lượng Thợ/Phụ sẽ tự đồng bộ sang bảng tính giờ &amp; tiền bên phải.
+          </small>
+        </div>
+
+        <!-- Right: Headcount, Shift Hours, OT & Cost Breakdown -->
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          <div class="form-grid-3">
+            <div class="form-row">
+              <label for="ecSkilledInput">🔵 Số Thợ chính *</label>
+              <input type="number" id="ecSkilledInput" min="0" step="1" value="0">
+            </div>
+            <div class="form-row">
+              <label for="ecHelperInput">🟠 Số Phụ *</label>
+              <input type="number" id="ecHelperInput" min="0" step="1" value="0">
+            </div>
+            <div class="form-row">
+              <label for="ecOutCountInput">🌇 Quân số Tan ca</label>
+              <input type="number" id="ecOutCountInput" min="0" step="1" placeholder="= Vào ca">
+            </div>
+          </div>
+
+          <div class="form-grid-3">
+            <div class="form-row">
+              <label for="ecInTimeInput">🌅 Giờ Vào ca</label>
+              <input type="time" id="ecInTimeInput" value="07:00">
+            </div>
+            <div class="form-row">
+              <label for="ecOutTimeInput">🌇 Giờ Tan ca</label>
+              <input type="time" id="ecOutTimeInput" value="17:00">
+            </div>
+            <div class="form-row">
+              <label for="ecBreakHoursInput">Nghỉ trưa (giờ)</label>
+              <input type="number" id="ecBreakHoursInput" min="0" max="4" step="0.5" value="1">
+            </div>
+          </div>
+
+          <div class="ot-box">
+            <div class="ot-box-head">
+              <strong>⏱️ Tổng giờ làm &amp; Tăng ca (OT)</strong>
+              <button type="button" id="btnEcAutoCalcHours" style="padding:2px 7px;font-size:11px;">🔄 Tính từ giờ vào–ra</button>
+            </div>
+            <div class="form-grid-3">
+              <div class="form-row">
+                <label for="ecRegHoursInput">Giờ thường / người</label>
+                <input type="number" id="ecRegHoursInput" min="0" max="12" step="0.5" value="8">
+              </div>
+              <div class="form-row">
+                <label for="ecOtHoursInput">Giờ tăng ca (OT)/ng</label>
+                <input type="number" id="ecOtHoursInput" min="0" max="16" step="0.5" value="1">
+              </div>
+              <div class="form-row">
+                <label for="ecOtMultInput">Hệ số OT (×)</label>
+                <input type="number" id="ecOtMultInput" min="0" max="5" step="0.1" value="1.5">
+              </div>
+            </div>
+            <div class="form-grid-2" style="margin-top:6px;">
+              <div class="form-row">
+                <label for="ecOtSkilledInput">Số Thợ tăng ca (trống = tất cả)</label>
+                <input type="number" id="ecOtSkilledInput" min="0" step="1" placeholder="= Số Thợ">
+              </div>
+              <div class="form-row">
+                <label for="ecOtHelperInput">Số Phụ tăng ca (trống = tất cả)</label>
+                <input type="number" id="ecOtHelperInput" min="0" step="1" placeholder="= Số Phụ">
+              </div>
+            </div>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="form-row">
+              <label for="ecSkilledWageInput">Đơn giá Thợ chính (đ / 8h)</label>
+              <input type="number" id="ecSkilledWageInput" min="0" step="10000" value="550000">
+            </div>
+            <div class="form-row">
+              <label for="ecHelperWageInput">Đơn giá Phụ (đ / 8h)</label>
+              <input type="number" id="ecHelperWageInput" min="0" step="10000" value="380000">
+            </div>
+          </div>
+
+          <div class="labor-live-preview" id="ecLivePreview"></div>
+
+          <div class="form-row">
+            <label for="ecNoteInput">Ghi chú (vắng đột xuất, đổi người giữa ca, thanh toán...)</label>
+            <input type="text" id="ecNoteInput" placeholder="VD: 2 phụ về sớm lúc 16h, 4 thợ ở lại tăng ca đến 19h">
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" data-close="modalExternalCrew">Hủy</button>
+      <button type="button" id="btnEcSave" class="btn-primary">💾 Lưu chấm công tổ tuyển ngoài</button>
+    </div>
+  </div>
+</div>
+
 <!-- Print Sheet Container (hidden on screen, shown only when printing Draw view) -->
 <div id="printSheet" aria-hidden="true">
   <img id="printSheetImg" alt="Bản in mặt bằng">
@@ -1296,6 +1443,6 @@
 <!-- Toast Notification -->
 <div id="toast" role="status" aria-live="polite"></div>
 
-<script src="./app.js?v=2.0.21"></script>
+<script src="./app.js?v=2.0.22"></script>
 </body>
 </html>

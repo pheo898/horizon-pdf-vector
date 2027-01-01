@@ -103,6 +103,7 @@
       workerDirectory: [], // { id, name, code, team, trade, wagePerDay, avatar, note, updatedAt }
       attendanceDays: {},  // { "YYYY-MM-DD": { inPhoto, inTime, inTeam, inCrops:[], outPhoto, outTime, outTeam, outCrops:[], records:{} } }
       monthlyPayrollAdj: {}, // { "YYYY-MM": { workerId: { advance: 0, bonusPenalty: 0, note: "" } } }
+      externalCrewLogs: [],  // { id, date, teamName, workDesc, skilledCount, helperCount, outCount, inTime, outTime, breakHours, regHours, otHours, otMult, otSkilled, otHelper, skilledWage, helperWage, inPhoto, outPhoto, inDots:[], outDots:[], note, updatedAt }
       view: { zoom: 0.25, panX: 0, panY: 0 },
       spen: {
         preset: "auto",       // 'auto' | 'spen' | 'touch_pc'
@@ -3170,6 +3171,31 @@
         });
       });
     }
+    out.externalCrewLogs = Array.isArray(obj.externalCrewLogs) ? obj.externalCrewLogs.filter((e) => e && typeof e === "object").map((e, idx) => ({
+      id: e.id ? String(e.id) : ("ec_" + Date.now() + "_" + idx),
+      date: String(e.date || todayIsoDate()),
+      teamName: String(e.teamName || "").trim() || ("Tổ tuyển ngoài #" + (idx + 1)),
+      workDesc: String(e.workDesc || "").trim(),
+      skilledCount: Math.max(0, Number(e.skilledCount) || 0),
+      helperCount: Math.max(0, Number(e.helperCount) || 0),
+      outCount: (e.outCount !== undefined && e.outCount !== "" && isFinite(Number(e.outCount))) ? Math.max(0, Number(e.outCount)) : null,
+      inTime: String(e.inTime || "07:00"),
+      outTime: String(e.outTime || "17:00"),
+      breakHours: Math.max(0, Math.min(4, Number(e.breakHours !== undefined ? e.breakHours : 1) || 0)),
+      regHours: Math.max(0, Math.min(12, Number(e.regHours !== undefined ? e.regHours : 8) || 0)),
+      otHours: Math.max(0, Math.min(16, Number(e.otHours) || 0)),
+      otMult: Math.max(0, Number(e.otMult !== undefined ? e.otMult : 1.5) || 1.5),
+      otSkilled: (e.otSkilled !== undefined && e.otSkilled !== "" && isFinite(Number(e.otSkilled))) ? Math.max(0, Number(e.otSkilled)) : null,
+      otHelper: (e.otHelper !== undefined && e.otHelper !== "" && isFinite(Number(e.otHelper))) ? Math.max(0, Number(e.otHelper)) : null,
+      skilledWage: Math.max(0, Number(e.skilledWage !== undefined ? e.skilledWage : 550000) || 0),
+      helperWage: Math.max(0, Number(e.helperWage !== undefined ? e.helperWage : 380000) || 0),
+      inPhoto: typeof e.inPhoto === "string" ? e.inPhoto : "",
+      outPhoto: typeof e.outPhoto === "string" ? e.outPhoto : "",
+      inDots: Array.isArray(e.inDots) ? e.inDots.filter((d) => d && typeof d === "object").map((d) => ({ x: Number(d.x) || 0, y: Number(d.y) || 0, type: d.type === "helper" ? "helper" : "skilled" })) : [],
+      outDots: Array.isArray(e.outDots) ? e.outDots.filter((d) => d && typeof d === "object").map((d) => ({ x: Number(d.x) || 0, y: Number(d.y) || 0, type: d.type === "helper" ? "helper" : "skilled" })) : [],
+      note: String(e.note || "").trim(),
+      updatedAt: Number(e.updatedAt) || Date.now()
+    })) : [];
     return { normalized: out, hasValidView };
   }
 
@@ -6618,6 +6644,7 @@
       day.lockedAt = day.locked ? Date.now() : 0;
       markDirty();
       renderAttendanceBoard();
+    renderExternalCrewBoard();
       showToast(day.locked ? ("🔒 Đã chốt & khóa bảng chấm công ngày " + dk) : ("🔓 Đã mở khóa bảng chấm công ngày " + dk));
     });
     if ($("btnAttOpenMonthly")) $("btnAttOpenMonthly").addEventListener("click", () => openMonthlyAttendanceModal(dk.slice(0, 7)));
@@ -7163,6 +7190,7 @@
     toggleLock($("btnProgLoadHorizonPlan"), hasPerm("progress"), "Chỉ Admin / KTTC / QS được nạp KH");
     toggleLock($("btnLaborAdd"), hasPerm("attendance") || hasPerm("edit_payroll"), "Chỉ Admin / Nhân sự / QS được lập phiếu công nhật");
     toggleLock($("btnLaborPhotoCheck"), hasPerm("attendance"), "Chỉ Admin / Nhân sự được chấm công bằng ảnh");
+    toggleLock($("btnLaborExtCrew"), hasPerm("attendance"), "Chỉ Admin / Nhân sự được chấm công tổ tuyển ngoài");
     toggleLock($("btnLaborWorkerDir"), hasPerm("attendance") || hasPerm("edit_payroll"), "Chỉ Admin / Nhân sự / QS được quản lý danh bạ CN");
     toggleLock($("btnCloud"), hasPerm("cloud_admin") || hasPerm("draw"), "Chế độ chỉ xem không sửa cấu hình Cloud");
 
@@ -7390,7 +7418,7 @@
 
   const GUIDE_SECTIONS = {
     overview:
-      '<h4>1. Giới thiệu Horizon PDF Vector v2.0.21</h4>' +
+      '<h4>1. Giới thiệu Horizon PDF Vector v2.0.22</h4>' +
       '<p>Ứng dụng chạy trực tiếp trên trình duyệt (PC, Galaxy Note/S Pen, iPhone/iPad) — không cần cài đặt, dữ liệu lưu riêng theo từng file PDF và có thể đồng bộ nhiều máy qua Supabase Cloud.</p>' +
       '<h4>2. Phân quyền theo 6 Phòng ban (🔐 góc trên phải)</h4>' +
       '<ul>' +
@@ -7445,6 +7473,517 @@
     openModal("modalUserGuide");
   }
 
+
+  // =========================================================================
+  // 11E. EXTERNAL DAY-LABOR CREW PHOTO HEADCOUNT & SHIFT HOURS (v2.0.22)
+  // =========================================================================
+  let ecDraft = null; // working copy inside #modalExternalCrew
+  let ecShift = "in"; // 'in' | 'out'
+  let ecDotType = "skilled"; // 'skilled' | 'helper'
+  let ecLoadedImg = null;
+
+  function calcExternalCrewMetrics(item) {
+    const skilled = Math.max(0, Number(item.skilledCount) || 0);
+    const helper = Math.max(0, Number(item.helperCount) || 0);
+    const totalPeople = skilled + helper;
+    const regH = Math.max(0, Number(item.regHours) || 0);
+    const otH = Math.max(0, Number(item.otHours) || 0);
+    const otMult = Math.max(0, (item.otMult !== undefined && item.otMult !== "" && isFinite(Number(item.otMult))) ? Number(item.otMult) : 1.5);
+    const otSkilled = (item.otSkilled !== null && item.otSkilled !== undefined && item.otSkilled !== "") ? Math.max(0, Number(item.otSkilled)) : skilled;
+    const otHelper = (item.otHelper !== null && item.otHelper !== undefined && item.otHelper !== "") ? Math.max(0, Number(item.otHelper)) : helper;
+    const otPeople = otSkilled + otHelper;
+
+    const totalHoursPerPerson = regH + otH;
+    const regPersonHours = totalPeople * regH;
+    const otPersonHours = otPeople * otH;
+    const totalPersonHours = regPersonHours + otPersonHours;
+
+    const skilledRegDays = (skilled * regH) / 8;
+    const helperRegDays = (helper * regH) / 8;
+    const skilledOtPayDays = (otSkilled * otH * otMult) / 8;
+    const helperOtPayDays = (otHelper * otH * otMult) / 8;
+
+    const totalActualDays = totalPersonHours / 8;
+    const totalPayDays = skilledRegDays + helperRegDays + skilledOtPayDays + helperOtPayDays;
+
+    const skilledWage = Math.max(0, Number(item.skilledWage) || 0);
+    const helperWage = Math.max(0, Number(item.helperWage) || 0);
+    const skilledCost = Math.round((skilledRegDays + skilledOtPayDays) * skilledWage);
+    const helperCost = Math.round((helperRegDays + helperOtPayDays) * helperWage);
+    const otCost = Math.round(skilledOtPayDays * skilledWage + helperOtPayDays * helperWage);
+    const totalCost = skilledCost + helperCost;
+
+    return {
+      skilled, helper, totalPeople,
+      regH, otH, otMult, otSkilled, otHelper, otPeople,
+      totalHoursPerPerson, regPersonHours, otPersonHours, totalPersonHours,
+      totalActualDays, totalPayDays, skilledCost, helperCost, otCost, totalCost
+    };
+  }
+
+  function calcEcHoursFromTimes(inTime, outTime, breakH) {
+    const mIn = parseTimeToMinutes(inTime);
+    const mOut = parseTimeToMinutes(outTime);
+    if (mIn === null || mOut === null) return null;
+    let diff = mOut - mIn;
+    if (diff <= 0) diff += 24 * 60;
+    const br = Math.max(0, Number(breakH) || 0);
+    const rawH = Math.max(0.5, Math.round(((diff / 60) - br) * 2) / 2);
+    const regHours = Math.min(8, rawH);
+    const otHours = Math.max(0, Math.round((rawH - 8) * 2) / 2);
+    return { totalHours: rawH, regHours, otHours };
+  }
+
+  function loadEcPhotoToCanvas() {
+    const cv = $("ecCountCanvas");
+    const hint = $("ecEmptyHint");
+    ecLoadedImg = null;
+    if (!cv || !ecDraft) return;
+    const dataUrl = ecShift === "out" ? ecDraft.outPhoto : ecDraft.inPhoto;
+    if (!dataUrl) {
+      cv.width = 1; cv.height = 1; cv.style.display = "none";
+      if (hint) hint.style.display = "flex";
+      return;
+    }
+    const img = new Image();
+    img.onload = () => {
+      ecLoadedImg = img;
+      cv.width = img.naturalWidth || img.width || 800;
+      cv.height = img.naturalHeight || img.height || 600;
+      cv.style.display = "block";
+      if (hint) hint.style.display = "none";
+      drawEcCanvas();
+    };
+    img.src = dataUrl;
+  }
+
+  function drawEcCanvas() {
+    const cv = $("ecCountCanvas");
+    if (!cv || !ecLoadedImg || !ecDraft) return;
+    const ctx = cv.getContext("2d");
+    const W = cv.width, H = cv.height;
+    ctx.clearRect(0, 0, W, H);
+    ctx.drawImage(ecLoadedImg, 0, 0, W, H);
+
+    const dots = ecShift === "out" ? (ecDraft.outDots || []) : (ecDraft.inDots || []);
+    const rad = Math.max(12, Math.round(W / 54));
+    const fs = Math.max(11, Math.round(rad * 0.95));
+    let skIdx = 0, hpIdx = 0;
+
+    dots.forEach((d) => {
+      const px = d.x * W;
+      const py = d.y * H;
+      const isHelper = d.type === "helper";
+      const label = isHelper ? ("P" + (++hpIdx)) : ("T" + (++skIdx));
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(px, py, rad, 0, Math.PI * 2);
+      ctx.fillStyle = isHelper ? "#f59e0b" : "#0284c7";
+      ctx.fill();
+      ctx.lineWidth = Math.max(2, Math.round(rad / 5));
+      ctx.strokeStyle = "#ffffff";
+      ctx.stroke();
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "bold " + fs + "px sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(label, px, py);
+      ctx.restore();
+    });
+
+    if ($("ecInCntBadge")) $("ecInCntBadge").textContent = String((ecDraft.inDots || []).length);
+    if ($("ecOutCntBadge")) $("ecOutCntBadge").textContent = String((ecDraft.outDots || []).length);
+  }
+
+  function syncCountsFromEcDots() {
+    if (!ecDraft) return;
+    const inDots = ecDraft.inDots || [];
+    const outDots = ecDraft.outDots || [];
+    if (ecShift === "in" && inDots.length > 0) {
+      const sk = inDots.filter((d) => d.type !== "helper").length;
+      const hp = inDots.filter((d) => d.type === "helper").length;
+      if ($("ecSkilledInput")) $("ecSkilledInput").value = String(sk);
+      if ($("ecHelperInput")) $("ecHelperInput").value = String(hp);
+    }
+    if (ecShift === "out" && outDots.length > 0) {
+      if ($("ecOutCountInput")) $("ecOutCountInput").value = String(outDots.length);
+      // If no In photo dots yet, populate skilled/helper from Out dots
+      if (inDots.length === 0) {
+        const sk = outDots.filter((d) => d.type !== "helper").length;
+        const hp = outDots.filter((d) => d.type === "helper").length;
+        if ($("ecSkilledInput")) $("ecSkilledInput").value = String(sk);
+        if ($("ecHelperInput")) $("ecHelperInput").value = String(hp);
+      }
+    }
+    updateEcLivePreview();
+  }
+
+  function readEcFormValues() {
+    const sk = Math.max(0, Number($("ecSkilledInput") ? $("ecSkilledInput").value : 0) || 0);
+    const hp = Math.max(0, Number($("ecHelperInput") ? $("ecHelperInput").value : 0) || 0);
+    const rawOut = $("ecOutCountInput") ? $("ecOutCountInput").value.trim() : "";
+    const rawOtSk = $("ecOtSkilledInput") ? $("ecOtSkilledInput").value.trim() : "";
+    const rawOtHp = $("ecOtHelperInput") ? $("ecOtHelperInput").value.trim() : "";
+    return {
+      date: ($("ecDateInput") && $("ecDateInput").value) || laborSelectedDate || todayIsoDate(),
+      teamName: ($("ecTeamNameInput") ? $("ecTeamNameInput").value : "").trim(),
+      workDesc: ($("ecWorkDescInput") ? $("ecWorkDescInput").value : "").trim(),
+      skilledCount: sk,
+      helperCount: hp,
+      outCount: rawOut === "" ? null : Math.max(0, Number(rawOut) || 0),
+      inTime: ($("ecInTimeInput") && $("ecInTimeInput").value) || "07:00",
+      outTime: ($("ecOutTimeInput") && $("ecOutTimeInput").value) || "17:00",
+      breakHours: Math.max(0, Number($("ecBreakHoursInput") ? $("ecBreakHoursInput").value : 1) || 0),
+      regHours: Math.max(0, Number($("ecRegHoursInput") ? $("ecRegHoursInput").value : 8) || 0),
+      otHours: Math.max(0, Number($("ecOtHoursInput") ? $("ecOtHoursInput").value : 0) || 0),
+      otMult: Math.max(0, Number($("ecOtMultInput") ? $("ecOtMultInput").value : 1.5) || 1.5),
+      otSkilled: rawOtSk === "" ? null : Math.max(0, Number(rawOtSk) || 0),
+      otHelper: rawOtHp === "" ? null : Math.max(0, Number(rawOtHp) || 0),
+      skilledWage: Math.max(0, Number($("ecSkilledWageInput") ? $("ecSkilledWageInput").value : 550000) || 0),
+      helperWage: Math.max(0, Number($("ecHelperWageInput") ? $("ecHelperWageInput").value : 380000) || 0),
+      note: ($("ecNoteInput") ? $("ecNoteInput").value : "").trim()
+    };
+  }
+
+  function updateEcLivePreview() {
+    const box = $("ecLivePreview");
+    if (!box) return;
+    const v = readEcFormValues();
+    const m = calcExternalCrewMetrics(v);
+    box.innerHTML =
+      '<div>Quân số: <strong>' + m.totalPeople + ' người</strong> (' + m.skilled + ' Thợ · ' + m.helper + ' Phụ)</div>' +
+      '<div>Thời lượng/người: <strong>' + formatNum(m.totalHoursPerPerson, 1) + ' tiếng</strong> (' + formatNum(m.regH, 1) + 'h thường + <strong style="color:#fbbf24;">' + formatNum(m.otH, 1) + 'h OT</strong>)</div>' +
+      '<div>Tổng giờ công tổ: <strong>' + formatNum(m.totalPersonHours, 1) + ' giờ</strong> (OT: ' + formatNum(m.otPersonHours, 1) + 'h)</div>' +
+      '<div>Quy đổi công: <strong style="color:#38bdf8;">' + formatNum(m.totalPayDays, 2) + ' công lương</strong> (' + formatNum(m.totalActualDays, 2) + ' thực)</div>' +
+      '<div style="grid-column:1/-1;">Tổng tiền công nhật: <strong style="color:#4ade80;">' + formatVnd(m.totalCost) + '</strong> (Thợ: ' + formatVnd(m.skilledCost) + ' · Phụ: ' + formatVnd(m.helperCost) + (m.otCost > 0 ? (' · gồm OT: ' + formatVnd(m.otCost)) : '') + ')</div>';
+  }
+
+  function setEcShift(sh) {
+    ecShift = sh === "out" ? "out" : "in";
+    if ($("btnEcShiftIn")) $("btnEcShiftIn").classList.toggle("is-active", ecShift === "in");
+    if ($("btnEcShiftOut")) $("btnEcShiftOut").classList.toggle("is-active", ecShift === "out");
+    loadEcPhotoToCanvas();
+  }
+
+  function setEcDotType(tp) {
+    ecDotType = tp === "helper" ? "helper" : "skilled";
+    if ($("btnEcMarkSkilled")) $("btnEcMarkSkilled").classList.toggle("is-active", ecDotType === "skilled");
+    if ($("btnEcMarkHelper")) $("btnEcMarkHelper").classList.toggle("is-active", ecDotType === "helper");
+  }
+
+  function openExternalCrewModal(editId) {
+    if (!requirePerm("attendance", "chấm công tổ công nhật tuyển ngoài")) return;
+    if (!Array.isArray(state.externalCrewLogs)) state.externalCrewLogs = [];
+    const existing = editId ? state.externalCrewLogs.find((x) => x.id === editId) : null;
+    ecDraft = existing ? JSON.parse(JSON.stringify(existing)) : {
+      id: "",
+      date: laborSelectedDate || todayIsoDate(),
+      teamName: "", workDesc: "",
+      skilledCount: 0, helperCount: 0, outCount: null,
+      inTime: "07:00", outTime: "17:00", breakHours: 1,
+      regHours: 8, otHours: 1, otMult: 1.5, otSkilled: null, otHelper: null,
+      skilledWage: 550000, helperWage: 380000,
+      inPhoto: "", outPhoto: "", inDots: [], outDots: [], note: ""
+    };
+    if ($("ecEditId")) $("ecEditId").value = ecDraft.id || "";
+    if ($("ecDateInput")) $("ecDateInput").value = ecDraft.date;
+    if ($("ecTeamNameInput")) $("ecTeamNameInput").value = ecDraft.teamName || "";
+    if ($("ecWorkDescInput")) $("ecWorkDescInput").value = ecDraft.workDesc || "";
+    if ($("ecSkilledInput")) $("ecSkilledInput").value = String(ecDraft.skilledCount || 0);
+    if ($("ecHelperInput")) $("ecHelperInput").value = String(ecDraft.helperCount || 0);
+    if ($("ecOutCountInput")) $("ecOutCountInput").value = ecDraft.outCount !== null && ecDraft.outCount !== undefined ? String(ecDraft.outCount) : "";
+    if ($("ecInTimeInput")) $("ecInTimeInput").value = ecDraft.inTime || "07:00";
+    if ($("ecOutTimeInput")) $("ecOutTimeInput").value = ecDraft.outTime || "17:00";
+    if ($("ecBreakHoursInput")) $("ecBreakHoursInput").value = String(ecDraft.breakHours !== undefined ? ecDraft.breakHours : 1);
+    if ($("ecRegHoursInput")) $("ecRegHoursInput").value = String(ecDraft.regHours !== undefined ? ecDraft.regHours : 8);
+    if ($("ecOtHoursInput")) $("ecOtHoursInput").value = String(ecDraft.otHours || 0);
+    if ($("ecOtMultInput")) $("ecOtMultInput").value = String(ecDraft.otMult !== undefined ? ecDraft.otMult : 1.5);
+    if ($("ecOtSkilledInput")) $("ecOtSkilledInput").value = ecDraft.otSkilled !== null && ecDraft.otSkilled !== undefined ? String(ecDraft.otSkilled) : "";
+    if ($("ecOtHelperInput")) $("ecOtHelperInput").value = ecDraft.otHelper !== null && ecDraft.otHelper !== undefined ? String(ecDraft.otHelper) : "";
+    if ($("ecSkilledWageInput")) $("ecSkilledWageInput").value = String(ecDraft.skilledWage !== undefined ? ecDraft.skilledWage : 550000);
+    if ($("ecHelperWageInput")) $("ecHelperWageInput").value = String(ecDraft.helperWage !== undefined ? ecDraft.helperWage : 380000);
+    if ($("ecNoteInput")) $("ecNoteInput").value = ecDraft.note || "";
+    if ($("ecInCntBadge")) $("ecInCntBadge").textContent = String((ecDraft.inDots || []).length);
+    if ($("ecOutCntBadge")) $("ecOutCntBadge").textContent = String((ecDraft.outDots || []).length);
+
+    setEcDotType("skilled");
+    setEcShift("in");
+    updateEcLivePreview();
+    openModal("modalExternalCrew");
+  }
+
+  async function handleEcPhotoUpload(file) {
+    if (!file || !ecDraft) return;
+    try {
+      let dataUrl = await compressImageFileToDataUrl(file, 1280, 0.78);
+      const dt = ($("ecDateInput") && $("ecDateInput").value) || todayIsoDate();
+      const tm = ecShift === "out" ? (($("ecOutTimeInput") && $("ecOutTimeInput").value) || "17:00") : (($("ecInTimeInput") && $("ecInTimeInput").value) || "07:00");
+      const tn = ($("ecTeamNameInput") && $("ecTeamNameInput").value.trim()) || "Tổ tuyển ngoài";
+      dataUrl = await stampWatermarkOnDataUrl(dataUrl, "HORIZON · " + dt + " " + tm + " · " + (ecShift === "out" ? "TAN CA" : "VÀO CA") + " · " + tn);
+      if (ecShift === "out") ecDraft.outPhoto = dataUrl;
+      else ecDraft.inPhoto = dataUrl;
+      loadEcPhotoToCanvas();
+      showToast("Đã tải ảnh " + (ecShift === "out" ? "Tan ca" : "Vào ca") + " — chạm lên từng người để đếm Thợ / Phụ!");
+    } catch (_) {
+      showToast("Không đọc được file ảnh");
+    }
+  }
+
+  async function autoCountFacesInEcPhoto() {
+    if (!ecLoadedImg || !ecDraft) { showToast("Hãy chụp hoặc tải ảnh cả tổ trước"); return; }
+    if (typeof window.FaceDetector !== "function") {
+      showToast("Trình duyệt chưa hỗ trợ FaceDetector — hãy chạm trực tiếp lên từng người trên ảnh để đếm nhanh!");
+      return;
+    }
+    try {
+      const detector = new window.FaceDetector({ fastMode: true, maxDetectedFaces: 50 });
+      const faces = await detector.detect(ecLoadedImg);
+      if (!faces || !faces.length) {
+        showToast("Không tự nhận diện được khuôn mặt — hãy chạm trực tiếp lên từng người!");
+        return;
+      }
+      const W = ecLoadedImg.naturalWidth || ecLoadedImg.width;
+      const H = ecLoadedImg.naturalHeight || ecLoadedImg.height;
+      const arr = ecShift === "out" ? ecDraft.outDots : ecDraft.inDots;
+      faces.forEach((fc) => {
+        if (!fc.boundingBox) return;
+        const cx = Math.max(0.02, Math.min(0.98, (fc.boundingBox.x + fc.boundingBox.width / 2) / W));
+        const cy = Math.max(0.02, Math.min(0.98, (fc.boundingBox.y + fc.boundingBox.height / 2) / H));
+        arr.push({ x: cx, y: cy, type: ecDotType });
+      });
+      drawEcCanvas();
+      syncCountsFromEcDots();
+      showToast("Đã tự đếm " + faces.length + " người trên ảnh!");
+    } catch (_) {
+      showToast("Tự đếm không khả dụng trên thiết bị này — hãy chạm trực tiếp lên từng người trên ảnh!");
+    }
+  }
+
+  function saveExternalCrewModal() {
+    if (!ecDraft) return;
+    const v = readEcFormValues();
+    if (!v.teamName) { showToast("Vui lòng nhập Tên tổ / Cai thầu tuyển ngoài"); if ($("ecTeamNameInput")) $("ecTeamNameInput").focus(); return; }
+    if (v.skilledCount + v.helperCount <= 0) { showToast("Số lượng Thợ + Phụ phải lớn hơn 0"); return; }
+    if (!Array.isArray(state.externalCrewLogs)) state.externalCrewLogs = [];
+
+    const editId = ($("ecEditId") && $("ecEditId").value.trim()) || "";
+    const payload = {
+      id: editId || ("ec_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6)),
+      ...v,
+      inPhoto: ecDraft.inPhoto || "",
+      outPhoto: ecDraft.outPhoto || "",
+      inDots: Array.isArray(ecDraft.inDots) ? ecDraft.inDots : [],
+      outDots: Array.isArray(ecDraft.outDots) ? ecDraft.outDots : [],
+      updatedAt: Date.now()
+    };
+    const idx = state.externalCrewLogs.findIndex((x) => x.id === payload.id);
+    if (idx >= 0) state.externalCrewLogs[idx] = payload;
+    else state.externalCrewLogs.unshift(payload);
+
+    laborSelectedDate = payload.date;
+    markDirty(true);
+    closeModal("modalExternalCrew");
+    renderLaborView();
+    showToast(idx >= 0 ? ("Đã cập nhật tổ " + payload.teamName) : ("Đã lưu chấm công tổ " + payload.teamName));
+  }
+
+  function getFilteredExternalCrewLogs() {
+    const all = Array.isArray(state.externalCrewLogs) ? state.externalCrewLogs : [];
+    const range = ($("laborRangeMode") && $("laborRangeMode").value) || "day";
+    const teamF = ($("laborTeamFilter") && $("laborTeamFilter").value) || "all";
+    const refDate = laborSelectedDate || todayIsoDate();
+    return all.filter((e) => {
+      if (teamF !== "all" && (e.teamName || "Chưa rõ tổ đội") !== teamF) return false;
+      if (range === "day") return e.date === refDate;
+      if (range === "7d") {
+        const d0 = new Date(refDate + "T00:00:00");
+        const de = new Date((e.date || refDate) + "T00:00:00");
+        const diff = (d0 - de) / 86400000;
+        return diff >= 0 && diff < 7;
+      }
+      return true;
+    });
+  }
+
+  function buildExternalCrewZaloSummary() {
+    const items = getFilteredExternalCrewLogs();
+    const refDate = laborSelectedDate || todayIsoDate();
+    const lines = ["🚌 BÁO CÁO CHẤM CÔNG TỔ CÔNG NHẬT TUYỂN NGOÀI (" + refDate + ")"];
+    if (state.pdfName) lines.push("📄 Dự án: " + state.pdfName);
+    lines.push("--------------------------------");
+    let totSk = 0, totHp = 0, totH = 0, totOtH = 0, totPayDays = 0, totCost = 0;
+    items.forEach((e, i) => {
+      const m = calcExternalCrewMetrics(e);
+      totSk += m.skilled; totHp += m.helper; totH += m.totalPersonHours; totOtH += m.otPersonHours;
+      totPayDays += m.totalPayDays; totCost += m.totalCost;
+      lines.push((i + 1) + ". " + e.teamName + (e.workDesc ? (" — " + e.workDesc) : "") +
+        "\n   • Quân số: " + m.totalPeople + " người (" + m.skilled + " Thợ, " + m.helper + " Phụ" + (e.outCount !== null ? (", Tan ca: " + e.outCount) : "") + ")" +
+        "\n   • Thời gian: " + e.inTime + "–" + e.outTime + " = " + formatNum(m.totalHoursPerPerson, 1) + "h/ng (" + formatNum(m.regH, 1) + "h thường + " + formatNum(m.otH, 1) + "h OT×" + m.otMult + ")" +
+        "\n   • Tổng: " + formatNum(m.totalPersonHours, 1) + " giờ (" + formatNum(m.otPersonHours, 1) + "h OT) = " + formatNum(m.totalPayDays, 2) + " công lương | " + formatVnd(m.totalCost));
+    });
+    lines.push("--------------------------------");
+    lines.push("📊 TỔNG CỘNG: " + (totSk + totHp) + " người (" + totSk + " Thợ, " + totHp + " Phụ) | Tổng giờ: " + formatNum(totH, 1) + "h (gồm " + formatNum(totOtH, 1) + "h OT) | " + formatNum(totPayDays, 2) + " công | " + formatVnd(totCost));
+    return lines.join("\n");
+  }
+
+  function exportExternalCrewCsv() {
+    const items = getFilteredExternalCrewLogs();
+    if (!items.length) { showToast("Chưa có dữ liệu tổ tuyển ngoài trong bộ lọc hiện tại"); return; }
+    const esc = (v) => '"' + String(v === undefined || v === null ? "" : v).replace(/"/g, '""') + '"';
+    const header = [
+      "Ngày", "Tên tổ tuyển ngoài", "Công việc", "Số Thợ", "Số Phụ", "Tổng quân số", "Quân số Tan ca",
+      "Giờ vào", "Giờ ra", "Nghỉ trưa (h)", "Tổng giờ/người", "Giờ thường/người", "Giờ OT/người", "Hệ số OT",
+      "Tổng người-giờ", "Tổng người-giờ OT", "Tổng công thực", "Tổng công quy lương",
+      "Đơn giá Thợ", "Đơn giá Phụ", "Tiền Thợ (đ)", "Tiền Phụ (đ)", "Tổng tiền (đ)", "Ghi chú"
+    ];
+    const rows = [header.map(esc).join(",")];
+    items.forEach((e) => {
+      const m = calcExternalCrewMetrics(e);
+      rows.push([
+        e.date, e.teamName, e.workDesc || "", m.skilled, m.helper, m.totalPeople,
+        e.outCount !== null ? e.outCount : m.totalPeople,
+        e.inTime, e.outTime, e.breakHours, m.totalHoursPerPerson, m.regH, m.otH, m.otMult,
+        m.totalPersonHours.toFixed(1), m.otPersonHours.toFixed(1),
+        m.totalActualDays.toFixed(2), m.totalPayDays.toFixed(2),
+        e.skilledWage, e.helperWage, m.skilledCost, m.helperCost, m.totalCost, e.note || ""
+      ].map(esc).join(","));
+    });
+    const blob = new Blob(["\uFEFF" + rows.join("\n")], { type: "text/csv;charset=utf-8;" });
+    deliverFileToUser(blob, "Horizon_ToTuyenNgoai_" + (laborSelectedDate || todayIsoDate()) + ".csv", "text/csv");
+  }
+
+  function renderExternalCrewBoard() {
+    const board = $("externalCrewBoard");
+    if (!board) return;
+    const items = getFilteredExternalCrewLogs();
+    const dk = laborSelectedDate || todayIsoDate();
+
+    let totSk = 0, totHp = 0, totH = 0, totOtH = 0, totPayDays = 0, totCost = 0;
+    items.forEach((e) => {
+      const m = calcExternalCrewMetrics(e);
+      totSk += m.skilled; totHp += m.helper; totH += m.totalPersonHours; totOtH += m.otPersonHours;
+      totPayDays += m.totalPayDays; totCost += m.totalCost;
+    });
+
+    const listHtml = !items.length
+      ? '<div style="text-align:center;padding:14px 10px;color:#94a3b8;font-size:12px;border:1px dashed #334155;border-radius:8px;">Chưa có chấm công tổ tuyển ngoài cho bộ lọc này. Bấm <b>➕ Chấm công tổ tuyển ngoài</b> để chụp ảnh cả tổ Vào ca / Tan ca, chấm đếm Thợ – Phụ và tính giờ OT tự động.</div>'
+      : '<div class="ec-list">' + items.map((e) => {
+          const m = calcExternalCrewMetrics(e);
+          const inImgHtml = e.inPhoto
+            ? '<img src="' + e.inPhoto + '" data-ec-zoom-in="' + escapeHtml(e.id) + '" alt="Vào ca">'
+            : '<div class="ec-photo-empty">🌅</div>';
+          const outImgHtml = e.outPhoto
+            ? '<img src="' + e.outPhoto + '" data-ec-zoom-out="' + escapeHtml(e.id) + '" alt="Tan ca">'
+            : '<div class="ec-photo-empty">🌇</div>';
+          return (
+            '<div class="ec-item-card">' +
+              '<div class="ec-item-top">' +
+                '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+                  '<strong style="font-size:13px;color:#f8fafc;">🚌 ' + escapeHtml(e.teamName) + '</strong>' +
+                  '<span style="font-size:11px;color:#94a3b8;">📅 ' + escapeHtml(e.date) + '</span>' +
+                  '<span class="ec-pill-skilled">🔵 ' + m.skilled + ' Thợ</span>' +
+                  '<span class="ec-pill-helper">🟠 ' + m.helper + ' Phụ</span>' +
+                  (e.workDesc ? ('<span style="font-size:11.5px;color:#cbd5e1;">· ' + escapeHtml(e.workDesc) + '</span>') : '') +
+                '</div>' +
+                '<div style="display:flex;gap:5px;">' +
+                  '<button type="button" data-ec-push="' + escapeHtml(e.id) + '" style="padding:3px 7px;font-size:11px;" title="Đẩy sang phiếu năng suất để chấm hiệu suất theo khối lượng">🔄 Năng suất</button>' +
+                  '<button type="button" data-ec-edit="' + escapeHtml(e.id) + '" style="padding:3px 7px;font-size:11px;">✏️ Sửa / Đếm ảnh</button>' +
+                  '<button type="button" class="btn-danger" data-ec-del="' + escapeHtml(e.id) + '" style="padding:3px 7px;font-size:11px;">✕</button>' +
+                '</div>' +
+              '</div>' +
+              '<div class="ec-item-body">' +
+                '<div class="ec-photo-pair">' +
+                  '<div class="ec-photo-box">' + inImgHtml + '<span>Vào ' + escapeHtml(e.inTime) + ' (' + m.totalPeople + ' ng)</span></div>' +
+                  '<div class="ec-photo-box">' + outImgHtml + '<span>Ra ' + escapeHtml(e.outTime) + ' (' + (e.outCount !== null ? e.outCount : m.totalPeople) + ' ng)</span></div>' +
+                '</div>' +
+                '<div class="ec-stats-grid">' +
+                  '<div class="ec-stat-cell"><span>Tổng thời gian / người</span><strong>' + formatNum(m.totalHoursPerPerson, 1) + ' tiếng</strong><span>' + formatNum(m.regH, 1) + 'h thường + <b style="color:#fbbf24;">' + formatNum(m.otH, 1) + 'h OT</b> (×' + m.otMult + ')</span></div>' +
+                  '<div class="ec-stat-cell"><span>Tổng giờ công cả tổ</span><strong style="color:#38bdf8;">' + formatNum(m.totalPersonHours, 1) + ' giờ</strong><span>Gồm ' + formatNum(m.otPersonHours, 1) + 'h tăng ca</span></div>' +
+                  '<div class="ec-stat-cell"><span>Quy đổi ngày công (8h)</span><strong>' + formatNum(m.totalPayDays, 2) + ' công lương</strong><span>' + formatNum(m.totalActualDays, 2) + ' công thực tế</span></div>' +
+                  '<div class="ec-stat-cell"><span>Thành tiền công nhật</span><strong style="color:#4ade80;">' + formatVnd(m.totalCost) + '</strong><span>Thợ ' + formatVnd(m.skilledCost) + ' · Phụ ' + formatVnd(m.helperCost) + '</span></div>' +
+                '</div>' +
+              '</div>' +
+              (e.note ? ('<div style="font-size:11.5px;color:#94a3b8;">📝 ' + escapeHtml(e.note) + '</div>') : '') +
+            '</div>'
+          );
+        }).join("") + '</div>';
+
+    board.innerHTML =
+      '<div class="att-board-head">' +
+        '<div>' +
+          '<strong style="font-size:13px;">🚌 Chấm công Tổ công nhật tuyển ngoài (Đếm Thợ / Phụ từ ảnh Vào–Tan ca)</strong>' +
+          '<div style="font-size:11.5px;color:#94a3b8;margin-top:2px;">' +
+            'Quân số: <strong style="color:#f8fafc;">' + (totSk + totHp) + ' người</strong> (<span style="color:#7dd3fc;">' + totSk + ' Thợ</span> · <span style="color:#fbbf24;">' + totHp + ' Phụ</span>)' +
+            ' · Tổng giờ: <strong style="color:#38bdf8;">' + formatNum(totH, 1) + 'h</strong>' +
+            (totOtH > 0 ? (' (🌙 <strong style="color:#fbbf24;">' + formatNum(totOtH, 1) + 'h OT</strong>)') : '') +
+            ' · Quy lương: <strong>' + formatNum(totPayDays, 2) + ' công</strong> · Chi phí: <strong style="color:#4ade80;">' + formatVnd(totCost) + '</strong>' +
+          '</div>' +
+        '</div>' +
+        '<div style="display:flex;gap:5px;flex-wrap:wrap;">' +
+          '<button type="button" id="btnEcBoardAdd" class="btn-primary">➕ Chấm công tổ tuyển ngoài</button>' +
+          '<button type="button" id="btnEcCopyZalo">📋 Copy Zalo tổ ngoài</button>' +
+          '<button type="button" id="btnEcExportCsv">⬇️ CSV tổ ngoài</button>' +
+        '</div>' +
+      '</div>' +
+      listHtml;
+
+    if ($("btnEcBoardAdd")) $("btnEcBoardAdd").addEventListener("click", () => openExternalCrewModal(null));
+    if ($("btnEcCopyZalo")) $("btnEcCopyZalo").addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(buildExternalCrewZaloSummary()); showToast("Đã copy báo cáo tổ công nhật tuyển ngoài Zalo!"); }
+      catch (_) { showToast("Không copy tự động được — hãy kiểm tra quyền clipboard"); }
+    });
+    if ($("btnEcExportCsv")) $("btnEcExportCsv").addEventListener("click", exportExternalCrewCsv);
+
+    board.querySelectorAll("[data-ec-zoom-in]").forEach((img) => {
+      img.addEventListener("click", () => {
+        const it = (state.externalCrewLogs || []).find((x) => x.id === img.dataset.ecZoomIn);
+        if (it && it.inPhoto) openPhotoViewer(it.inPhoto, "🌅 Vào ca — " + it.teamName, it.date + " · " + it.inTime + " · " + it.skilledCount + " Thợ, " + it.helperCount + " Phụ");
+      });
+    });
+    board.querySelectorAll("[data-ec-zoom-out]").forEach((img) => {
+      img.addEventListener("click", () => {
+        const it = (state.externalCrewLogs || []).find((x) => x.id === img.dataset.ecZoomOut);
+        if (it && it.outPhoto) openPhotoViewer(it.outPhoto, "🌇 Tan ca — " + it.teamName, it.date + " · " + it.outTime + " · Quân số tan ca: " + (it.outCount !== null ? it.outCount : (it.skilledCount + it.helperCount)));
+      });
+    });
+    board.querySelectorAll("[data-ec-edit]").forEach((btn) => {
+      btn.addEventListener("click", () => openExternalCrewModal(btn.dataset.ecEdit));
+    });
+    board.querySelectorAll("[data-ec-del]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (!requirePerm("attendance", "xóa phiếu tổ tuyển ngoài")) return;
+        const it = (state.externalCrewLogs || []).find((x) => x.id === btn.dataset.ecDel);
+        if (!it) return;
+        if (!window.confirm("Xóa chấm công tổ \"" + it.teamName + "\" ngày " + it.date + "?")) return;
+        state.externalCrewLogs = state.externalCrewLogs.filter((x) => x.id !== it.id);
+        markDirty(true);
+        renderLaborView();
+        showToast("Đã xóa phiếu tổ tuyển ngoài");
+      });
+    });
+    board.querySelectorAll("[data-ec-push]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const it = (state.externalCrewLogs || []).find((x) => x.id === btn.dataset.ecPush);
+        if (!it) return;
+        const m = calcExternalCrewMetrics(it);
+        const avgWage = m.totalPayDays > 0 ? Math.round(m.totalCost / m.totalPayDays) : it.skilledWage;
+        openLaborModal(null, {
+          date: it.date,
+          team: it.teamName,
+          workName: it.workDesc || ("Thi công — " + it.teamName),
+          workers: m.totalPeople,
+          hoursPerWorker: m.regH,
+          otWorkers: m.otPeople,
+          otHours: m.otH,
+          otMultiplier: m.otMult,
+          wagePerDay: avgWage
+        });
+        if ($("laborNoteInput")) $("laborNoteInput").value = "Đẩy từ tổ tuyển ngoài: " + m.skilled + " Thợ + " + m.helper + " Phụ (" + it.inTime + "–" + it.outTime + ")";
+        showToast("Đã nạp tổ " + it.teamName + " sang phiếu năng suất!");
+      });
+    });
+  }
+
   function renderLaborView() {
     const kpiBox = $("laborKpiStrip");
     const benchBox = $("laborTeamBench");
@@ -7461,7 +8000,8 @@
       const curTeam = teamSel.value || "all";
       const allTeams = Array.from(new Set([
         ...state.laborLogs.map((l) => (l.team && l.team.trim()) ? l.team.trim() : "Chưa rõ tổ đội"),
-        ...(state.workerDirectory || []).map((w) => (w.team && w.team.trim()) ? w.team.trim() : "Chưa rõ tổ đội")
+        ...(state.workerDirectory || []).map((w) => (w.team && w.team.trim()) ? w.team.trim() : "Chưa rõ tổ đội"),
+        ...(state.externalCrewLogs || []).map((e) => (e.teamName && e.teamName.trim()) ? e.teamName.trim() : "Chưa rõ tổ đội")
       ])).sort();
       teamSel.innerHTML = '<option value="all">Tất cả tổ đội</option>' +
         allTeams.map((t) => '<option value="' + escapeHtml(t) + '"' + (curTeam === t ? " selected" : "") + '>' + escapeHtml(t) + '</option>').join("");
@@ -8473,6 +9013,77 @@
 
     // v2.0.19: Monthly Attendance Summary Matrix bindings
     if ($("btnLaborMonthlyMatrix")) $("btnLaborMonthlyMatrix").addEventListener("click", () => openMonthlyAttendanceModal((laborSelectedDate || todayIsoDate()).slice(0, 7)));
+
+    // v2.0.22: External Day-Labor Crew photo headcount bindings
+    if ($("btnLaborExtCrew")) $("btnLaborExtCrew").addEventListener("click", () => openExternalCrewModal(null));
+    if ($("btnEcShiftIn")) $("btnEcShiftIn").addEventListener("click", () => setEcShift("in"));
+    if ($("btnEcShiftOut")) $("btnEcShiftOut").addEventListener("click", () => setEcShift("out"));
+    if ($("btnEcMarkSkilled")) $("btnEcMarkSkilled").addEventListener("click", () => setEcDotType("skilled"));
+    if ($("btnEcMarkHelper")) $("btnEcMarkHelper").addEventListener("click", () => setEcDotType("helper"));
+    if ($("ecPhotoInput")) $("ecPhotoInput").addEventListener("change", (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (f) handleEcPhotoUpload(f);
+      e.target.value = "";
+    });
+    if ($("btnEcAutoCount")) $("btnEcAutoCount").addEventListener("click", autoCountFacesInEcPhoto);
+    if ($("btnEcUndoDot")) $("btnEcUndoDot").addEventListener("click", () => {
+      if (!ecDraft) return;
+      const arr = ecShift === "out" ? ecDraft.outDots : ecDraft.inDots;
+      if (arr && arr.length) { arr.pop(); drawEcCanvas(); syncCountsFromEcDots(); }
+    });
+    if ($("btnEcClearDots")) $("btnEcClearDots").addEventListener("click", () => {
+      if (!ecDraft) return;
+      if (ecShift === "out") ecDraft.outDots = [];
+      else ecDraft.inDots = [];
+      drawEcCanvas(); syncCountsFromEcDots();
+    });
+    if ($("btnEcAutoCalcHours")) $("btnEcAutoCalcHours").addEventListener("click", () => {
+      const calc = calcEcHoursFromTimes(
+        $("ecInTimeInput") ? $("ecInTimeInput").value : "07:00",
+        $("ecOutTimeInput") ? $("ecOutTimeInput").value : "17:00",
+        $("ecBreakHoursInput") ? $("ecBreakHoursInput").value : 1
+      );
+      if (calc) {
+        if ($("ecRegHoursInput")) $("ecRegHoursInput").value = String(calc.regHours);
+        if ($("ecOtHoursInput")) $("ecOtHoursInput").value = String(calc.otHours);
+        updateEcLivePreview();
+        showToast("Đã tính: " + calc.totalHours + " tiếng (" + calc.regHours + "h thường + " + calc.otHours + "h OT)");
+      }
+    });
+    ["ecInTimeInput", "ecOutTimeInput", "ecBreakHoursInput"].forEach((id) => {
+      if ($(id)) $(id).addEventListener("change", () => {
+        const calc = calcEcHoursFromTimes(
+          $("ecInTimeInput") ? $("ecInTimeInput").value : "07:00",
+          $("ecOutTimeInput") ? $("ecOutTimeInput").value : "17:00",
+          $("ecBreakHoursInput") ? $("ecBreakHoursInput").value : 1
+        );
+        if (calc) {
+          if ($("ecRegHoursInput")) $("ecRegHoursInput").value = String(calc.regHours);
+          if ($("ecOtHoursInput")) $("ecOtHoursInput").value = String(calc.otHours);
+        }
+        updateEcLivePreview();
+      });
+    });
+    ["ecSkilledInput", "ecHelperInput", "ecOutCountInput", "ecRegHoursInput", "ecOtHoursInput", "ecOtMultInput", "ecOtSkilledInput", "ecOtHelperInput", "ecSkilledWageInput", "ecHelperWageInput"].forEach((id) => {
+      if ($(id)) $(id).addEventListener("input", updateEcLivePreview);
+    });
+    if ($("btnEcSave")) $("btnEcSave").addEventListener("click", saveExternalCrewModal);
+
+    const ecCanvas = $("ecCountCanvas");
+    if (ecCanvas) {
+      ecCanvas.addEventListener("pointerdown", (ev) => {
+        if (!ecLoadedImg || !ecDraft) return;
+        ev.preventDefault();
+        const rect = ecCanvas.getBoundingClientRect();
+        const x = Math.max(0.01, Math.min(0.99, (ev.clientX - rect.left) / Math.max(1, rect.width)));
+        const y = Math.max(0.01, Math.min(0.99, (ev.clientY - rect.top) / Math.max(1, rect.height)));
+        const arr = ecShift === "out" ? ecDraft.outDots : ecDraft.inDots;
+        arr.push({ x, y, type: ecDotType });
+        drawEcCanvas();
+        syncCountsFromEcDots();
+      });
+    }
+
     if ($("maMonthInput")) $("maMonthInput").addEventListener("change", () => {
       if ($("maMonthInput").value) {
         maSelectedMonth = $("maMonthInput").value;
@@ -9302,7 +9913,10 @@
 
   // Expose safe read/debug API for automated QA agents
   window.__HORIZON_DEBUG__ = {
-    version: "2.0.21",
+    version: "2.0.22",
+    openExternalCrewModal,
+    calcExternalCrewMetrics,
+    renderExternalCrewBoard,
     ROLE_DEFS,
     hasPerm,
     openRoleAccessModal,

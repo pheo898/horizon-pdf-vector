@@ -2240,6 +2240,158 @@ body.dark-cad #pdfHiResCanvas {
   border-radius: 4px;
 }
 
+
+.ec-board-card {
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid #334155;
+  border-left: 3px solid #f59e0b;
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ec-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ec-item-card {
+  background: rgba(2, 6, 23, 0.72);
+  border: 1px solid #334155;
+  border-radius: 8px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ec-item-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ec-item-body {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 10px;
+  align-items: center;
+}
+@media (max-width: 680px) {
+  .ec-item-body {
+    grid-template-columns: 1fr;
+  }
+}
+.ec-photo-pair {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ec-photo-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  font-size: 10.5px;
+  color: #94a3b8;
+}
+.ec-photo-box img {
+  width: 96px;
+  height: 66px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid #475569;
+  cursor: zoom-in;
+}
+.ec-photo-empty {
+  width: 96px;
+  height: 66px;
+  border-radius: 6px;
+  border: 1px dashed #475569;
+  background: #0f172a;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  color: #64748b;
+}
+.ec-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+  gap: 6px;
+}
+.ec-stat-cell {
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid #1e293b;
+  border-radius: 6px;
+  padding: 5px 7px;
+  font-size: 11px;
+  color: #94a3b8;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ec-stat-cell strong {
+  font-size: 12.5px;
+  color: #f8fafc;
+}
+.ec-modal-grid {
+  display: grid;
+  grid-template-columns: minmax(280px, 1.3fr) minmax(260px, 1fr);
+  gap: 10px;
+  align-items: start;
+}
+@media (max-width: 780px) {
+  .ec-modal-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.ec-canvas-wrap {
+  position: relative;
+  background: #020617;
+  border: 1px solid #334155;
+  border-radius: 8px;
+  min-height: 250px;
+  max-height: 50vh;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+}
+#ecCountCanvas {
+  max-width: 100%;
+  max-height: 48vh;
+  display: block;
+  cursor: crosshair;
+  touch-action: none;
+}
+.ec-pill-skilled {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(56, 189, 248, 0.18);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+}
+.ec-pill-helper {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+}
+
 #printSheet {
   display: none;
 }
