@@ -94,3 +94,9 @@ Hãy chỉ sửa đúng file/khối liên quan (hoặc đưa patch rõ ràng) ch
 - **Đếm người trực tiếp trên ảnh chụp Vào ca / Tan ca (`🚌 Tổ tuyển ngoài`):** chạm/click lên từng người trên ảnh để chấm **🔵 Thợ chính** (`T1, T2...`) và **🟠 Phụ** (`P1, P2...`), hỗ trợ **✨ Tự đếm mặt (`FaceDetector`)** và tự đóng dấu ngày–giờ–tên tổ lên ảnh.
 - **Tự tổng hợp giờ làm & giờ tăng ca (OT):** tự tính tổng số tiếng làm việc từ giờ Vào–Tan ca trừ nghỉ trưa, tách rõ **giờ thường** và **giờ tăng ca (OT)** (cho phép nhập riêng số Thợ/Phụ ở lại tăng ca), tự tính tổng người-giờ, tổng công quy lương và thành tiền theo 2 đơn giá Thợ chính / Phụ.
 - **Tích hợp đầy đủ trong tab `👷 Công nhật`:** hiển thị bảng tổ tuyển ngoài kèm cặp ảnh Vào/Tan ca, đẩy 1 chạm sang phiếu năng suất, **📋 Copy Zalo tổ ngoài** và **⬇️ CSV tổ ngoài**.
+
+
+## Cập nhật v2.0.23 — Chế độ Làm nổi bật Lớp & Tự khoanh sáng Cấu kiện trên PDF (Layer Spotlight)
+- **Tự động làm nổi bật khi bấm vào tab lớp Nghiệm thu (`🔦 Nổi bật`):** làm mờ toàn bộ các lớp khác xuống 14% và phát sáng các vùng/ghim thuộc lớp đang chọn.
+- **Tự quét & khoanh sáng ký hiệu cấu kiện trực tiếp trên bản vẽ PDF vector:** lớp *Thép chờ vách, cột* tự khoanh sáng `SW, W250, C1..C99, V1..V99, CORE`; lớp *Hố H1/H2* tự khoanh sáng `H1, H2, HỐ THU, PIT`; hỗ trợ nút **🔍 Từ khóa** để tùy biến từ khóa CAD riêng cho từng lớp.
+- **Tương tác 1 chạm tạo ghim lỗi & điều hướng nhanh (`#layerFocusBar`):** bấm trực tiếp vào bất kỳ cấu kiện đang phát sáng nào trên PDF để mở ngay ô ghi chú kèm sẵn mã cấu kiện (VD: `[H2] `, `[SW-1] `) và chụp ảnh hiện trường; dùng `◀ / ▶` để nhảy lần lượt và `🎯 Xem hết` để zoom toàn bộ lớp.

@@ -2392,6 +2392,50 @@ body.dark-cad #pdfHiResCanvas {
   border: 1px solid rgba(245, 158, 11, 0.45);
 }
 
+
+#layerFocusBar {
+  display: none;
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  top: 10px;
+  z-index: 26;
+  background: rgba(15, 23, 42, 0.94);
+  border: 1px solid #38bdf8;
+  border-radius: 10px;
+  padding: 6px 10px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  max-width: calc(100% - 20px);
+  font-size: 11.5px;
+  color: #f8fafc;
+}
+#layerFocusBar.is-open {
+  display: flex;
+}
+#layerFocusBar button {
+  padding: 4px 7px;
+  font-size: 11px;
+}
+.qc-spot-hit {
+  pointer-events: auto;
+  cursor: pointer;
+}
+.qc-spot-hit:hover rect {
+  stroke-width: 3;
+  fill-opacity: 0.36;
+}
+@keyframes qcSpotPulse {
+  0% { stroke-opacity: 1; }
+  50% { stroke-opacity: 0.35; }
+  100% { stroke-opacity: 1; }
+}
+.qc-spot-active-ring {
+  animation: qcSpotPulse 1.2s ease-in-out infinite;
+}
+
 #printSheet {
   display: none;
 }
@@ -2409,7 +2453,7 @@ body.dark-cad #pdfHiResCanvas {
   }
   #topBar, #bottomDock, #hudTopRight, #scaleStrip, .float-action-bar, .modal-overlay, #toast,
   #emptyBanner, #searchBar, #loupeWrap, #crosshairOverlay, #legendFloat, #dropOverlay,
-  #inlineNoteEditor, #viewProgress, #viewLabor {
+  #inlineNoteEditor, #layerFocusBar, #viewProgress, #viewLabor {
     display: none !important;
   }
   body.printing-draw #appShell {

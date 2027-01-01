@@ -866,6 +866,8 @@
       };
     }
 
+    if (layerSpotlightMode) { computeLayerSpotlightTargets(); updateSpotlightBarUi(); renderUiSvg(); }
+
     // Cross-check 3 Horizon canonical pairs
     const findExact = (label) => pdfTextCache.filter((t) => t.str.toUpperCase() === label.toUpperCase());
     const pairs = [];
@@ -1132,6 +1134,201 @@
     return { fill: "url(#pat_" + escapeXml(layer.id) + "_" + pat + ")", fillOpacity: Math.min(1, layer.opacity + 0.35) };
   }
 
+
+  // =========================================================================
+  // 4B. ACTIVE LAYER SPOTLIGHT & INTERACTIVE PDF CAD TAG HIGHLIGHT (v2.0.23)
+  // =========================================================================
+  let layerSpotlightMode = false;
+  let spotlightTargets = []; // [{ kind: 'pdf'|'pin'|'region', label, x, y, w, h, pinId?, regId? }]
+  let spotlightIndex = -1;
+  let layerCustomKeywords = {}; // { layerId: "H1, H2, SW, C1" }
+
+  const QC_LAYER_CAD_PATTERNS = {
+    qc_rebar: {
+      desc: "Vách & Cột (SW, W250, C1..C99, V1..V99, CORE)",
+      regex: /^(SW[\w-]*|W\d{2,4}[A-Z]?|C\d{1,3}[A-Z]?|CL\d*|V\d{1,3}[A-Z]?|CORE|LÕI|VÁCH|CỘT|COL[\w-]*)$/i
+    },
+    qc_h1h2: {
+      desc: "Hố H1, H2, Hố thu, Hố Pit",
+      regex: /^(H1[\w-]*|H2[\w-]*|HỐ\s*THU|HỐ\s*PIT|PIT[\w-]*|SUMP[\w-]*|HỐ\s*GA|THANG\s*MÁY)$/i
+    },
+    qc_formwork: {
+      desc: "Bể ngầm, Hố H1/H2, Hố Pit, Vách, Ram",
+      regex: /^(BỂ[\w\s-]*|H1[\w-]*|H2[\w-]*|PIT[\w-]*|HỐ\s*THU|W\d{2,4}[A-Z]?|SW[\w-]*|RAM[\w-]*)$/i
+    },
+    qc_crack: {
+      desc: "Mạch ngừng, Khe, Vách W250, SW",
+      regex: /^(MẠCH\s*NGỪNG|CJ[\w-]*|KHE[\w-]*|W\d{2,4}[A-Z]?|SW[\w-]*|VÁCH)$/i
+    },
+    qc_tierod: {
+      desc: "Vách bể, W250, SW, H1, H2",
+      regex: /^(W\d{2,4}[A-Z]?|SW[\w-]*|VÁCH|BỂ[\w\s-]*|H1[\w-]*|H2[\w-]*)$/i
+    },
+    qc_defect: {
+      desc: "Đài móng, Sàn, Bể, PC, H1, H2",
+      regex: /^(PC\d*[\w-]*|H2-PC[\w-]*|ĐÀI[\w-]*|MÓNG|BỂ[\w\s-]*|SÀN|H1[\w-]*|H2[\w-]*)$/i
+    },
+    qc_clean: {
+      desc: "Phân khu, Bể, H1, H2, Hố Pit",
+      regex: /^(BỂ[\w\s-]*|KHU[\w\s-]*|H1[\w-]*|H2[\w-]*|PIT[\w-]*|MÓNG)$/i
+    }
+  };
+
+  function computeLayerSpotlightTargets() {
+    spotlightTargets = [];
+    if (!layerSpotlightMode) return;
+    const lid = state.activeLayerId;
+    const lay = getLayer(lid);
+    if (!lay) return;
+
+    // 1. Pins belonging to active layer
+    for (const p of state.pins) {
+      if (p.layerId === lid) {
+        spotlightTargets.push({
+          kind: "pin",
+          label: (p.qcCode ? ("[" + p.qcCode + "] ") : "") + (p.text || "Điểm lỗi").slice(0, 28),
+          x: p.x, y: p.y, w: 28, h: 28, pinId: p.id
+        });
+      }
+    }
+
+    // 2. Regions belonging to active layer
+    for (const r of state.regions) {
+      if (r.layerId === lid && r.points && r.points.length >= 3) {
+        const c = polyCentroid(r.points);
+        const bb = polyBbox(r.points);
+        spotlightTargets.push({
+          kind: "region",
+          label: r.name || "Phân khu",
+          x: c.x, y: c.y, w: bb.w, h: bb.h, regId: r.id
+        });
+      }
+    }
+
+    // 3. Matching CAD labels in pdfTextCache
+    const customKwRaw = (layerCustomKeywords[lid] || "").trim();
+    const customList = customKwRaw ? customKwRaw.split(/[,;|]+/).map((s) => s.trim().toLowerCase()).filter(Boolean) : [];
+    const presetRule = QC_LAYER_CAD_PATTERNS[lid] || null;
+    const seenCoords = new Set();
+
+    if (Array.isArray(pdfTextCache) && pdfTextCache.length > 0 && (customList.length > 0 || presetRule)) {
+      for (const t of pdfTextCache) {
+        const s = (t.str || "").trim();
+        if (!s || s.length > 26) continue;
+        let matched = false;
+        if (customList.length > 0) {
+          const sl = s.toLowerCase();
+          matched = customList.some((kw) => sl.includes(kw));
+        } else if (presetRule) {
+          matched = presetRule.regex.test(s);
+        }
+        if (!matched) continue;
+        const key = Math.round(t.x / 10) + "_" + Math.round(t.y / 10) + "_" + s.toUpperCase();
+        if (seenCoords.has(key)) continue;
+        seenCoords.add(key);
+        spotlightTargets.push({
+          kind: "pdf",
+          label: s,
+          x: t.x + (t.w || 18) * 0.5,
+          y: t.y - (t.h || 10) * 0.4,
+          w: Math.max(18, t.w || 22),
+          h: Math.max(12, t.h || 12)
+        });
+        if (spotlightTargets.length >= 240) break;
+      }
+    }
+    if (spotlightIndex >= spotlightTargets.length) spotlightIndex = spotlightTargets.length > 0 ? 0 : -1;
+  }
+
+  function updateSpotlightBarUi() {
+    const hudBtn = $("btnLayerSpotlight");
+    const bar = $("layerFocusBar");
+    const lay = getLayer(state.activeLayerId);
+    if (hudBtn) {
+      hudBtn.textContent = layerSpotlightMode ? "🔦 Nổi bật: BẬT" : "🔦 Nổi bật: Tắt";
+      hudBtn.classList.toggle("is-active", layerSpotlightMode);
+    }
+    if (!bar) return;
+    if (!layerSpotlightMode || !lay) {
+      bar.classList.remove("is-open");
+      return;
+    }
+    bar.classList.add("is-open");
+    const pinRegCnt = spotlightTargets.filter((x) => x.kind !== "pdf").length;
+    const pdfCnt = spotlightTargets.filter((x) => x.kind === "pdf").length;
+    if ($("spotLayerBadge")) {
+      $("spotLayerBadge").innerHTML = '<span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:' +
+        escapeHtml(lay.color) + ';margin-right:4px;"></span>' + escapeHtml(lay.name);
+    }
+    if ($("spotCountText")) {
+      const posTxt = (spotlightIndex >= 0 && spotlightTargets.length > 0) ? (" · [" + (spotlightIndex + 1) + "/" + spotlightTargets.length + "]") : "";
+      $("spotCountText").textContent = pinRegCnt + " ghim/vùng · " + pdfCnt + " ký hiệu PDF" + posTxt;
+    }
+  }
+
+  function setLayerSpotlight(enabled, silent) {
+    layerSpotlightMode = !!enabled;
+    spotlightIndex = -1;
+    computeLayerSpotlightTargets();
+    updateSpotlightBarUi();
+    renderOverlaySvg();
+    renderUiSvg();
+    if (!silent) {
+      const lay = getLayer(state.activeLayerId);
+      if (layerSpotlightMode && lay) {
+        const pdfCnt = spotlightTargets.filter((x) => x.kind === "pdf").length;
+        showToast("🔦 Đang làm nổi bật lớp [" + lay.name + "]" + (pdfCnt > 0 ? (" — tìm thấy " + pdfCnt + " ký hiệu cấu kiện trên PDF!") : ""));
+      } else {
+        showToast("Đã tắt chế độ nổi bật lớp");
+      }
+    }
+  }
+
+  function jumpToSpotlightTarget(idx) {
+    if (!spotlightTargets.length) {
+      showToast("Chưa tìm thấy điểm lỗi hoặc ký hiệu CAD nào cho lớp này — hãy nạp PDF gốc hoặc bấm 🔍 Từ khóa!");
+      return;
+    }
+    spotlightIndex = ((idx % spotlightTargets.length) + spotlightTargets.length) % spotlightTargets.length;
+    const tgt = spotlightTargets[spotlightIndex];
+    const stage = $("stage");
+    if (stage && tgt) {
+      const rect = stage.getBoundingClientRect();
+      const targetZoom = Math.max(state.view.zoom, 1.35);
+      state.view.zoom = Math.min(8, targetZoom);
+      state.view.panX = rect.width * 0.5 - tgt.x * state.view.zoom;
+      state.view.panY = rect.height * 0.5 - tgt.y * state.view.zoom;
+      applyViewTransform();
+      scheduleHiResRender();
+    }
+    updateSpotlightBarUi();
+    renderUiSvg();
+    if (tgt) showToast("🎯 " + tgt.label + " (" + (spotlightIndex + 1) + "/" + spotlightTargets.length + ")");
+  }
+
+  function fitAllSpotlightTargets() {
+    if (!spotlightTargets.length) { showToast("Không có đối tượng nào trong lớp đang chọn để zoom"); return; }
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    spotlightTargets.forEach((t) => {
+      minX = Math.min(minX, t.x - (t.w || 20) * 0.5);
+      minY = Math.min(minY, t.y - (t.h || 20) * 0.5);
+      maxX = Math.max(maxX, t.x + (t.w || 20) * 0.5);
+      maxY = Math.max(maxY, t.y + (t.h || 20) * 0.5);
+    });
+    const stage = $("stage");
+    if (!stage || !isFinite(minX)) return;
+    const rect = stage.getBoundingClientRect();
+    const bw = Math.max(120, maxX - minX + 120);
+    const bh = Math.max(120, maxY - minY + 120);
+    const z = Math.max(0.15, Math.min(3.5, Math.min(rect.width / bw, rect.height / bh) * 0.88));
+    state.view.zoom = z;
+    state.view.panX = rect.width * 0.5 - ((minX + maxX) * 0.5) * z;
+    state.view.panY = rect.height * 0.5 - ((minY + maxY) * 0.5) * z;
+    applyViewTransform();
+    scheduleHiResRender();
+    renderUiSvg();
+  }
+
   function renderOverlaySvg() {
     const svg = $("overlaySvg");
     svg.setAttribute("class", (state.blendMode === "screen" || state.darkCad) ? "blend-screen" : "blend-multiply");
@@ -1145,8 +1342,13 @@
       if (!layer || !layer.visible || !reg.points || reg.points.length < 3) continue;
       const ptsStr = reg.points.map((p) => p.x.toFixed(1) + "," + p.y.toFixed(1)).join(" ");
       const f = fillAttrFor(layer, reg.pattern);
-      html += '<polygon points="' + ptsStr + '" fill="' + f.fill + '" fill-opacity="' + f.fillOpacity +
-        '" stroke="' + layer.color + '" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>';
+      const isSpotDim = layerSpotlightMode && reg.layerId !== state.activeLayerId;
+      const isSpotHi = layerSpotlightMode && reg.layerId === state.activeLayerId;
+      const effFillOp = isSpotDim ? (f.fillOpacity * 0.14) : (isSpotHi ? Math.min(0.72, f.fillOpacity + 0.18) : f.fillOpacity);
+      const effStrokeOp = isSpotDim ? 0.16 : 1;
+      const effStrokeW = isSpotHi ? 3.5 : 2;
+      html += '<polygon points="' + ptsStr + '" fill="' + f.fill + '" fill-opacity="' + effFillOp.toFixed(2) +
+        '" stroke="' + layer.color + '" stroke-opacity="' + effStrokeOp + '" stroke-width="' + effStrokeW + '" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>';
     }
 
     // Handwritten / Freehand inks
@@ -1166,9 +1368,10 @@
         }
       } else {
         const d = ink.points.map((p, i) => (i === 0 ? "M" : "L") + p.x.toFixed(1) + "," + p.y.toFixed(1)).join(" ");
+        const inkOp = (layerSpotlightMode && ink.layerId !== state.activeLayerId) ? 0.14 : Math.min(1, layer.opacity + 0.45);
         html += '<path d="' + d + '" fill="none" stroke="' + escapeXml(ink.color || layer.color) +
           '" stroke-width="' + (ink.width || 6) + '" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="' +
-          Math.min(1, layer.opacity + 0.45) + '"/>';
+          inkOp + '"/>';
       }
     }
 
@@ -1215,7 +1418,10 @@
         const ty = (-box.h + box.padY + box.fontSize + li * box.lineH).toFixed(1);
         tspans += '<text x="' + box.padX + '" y="' + ty + '" fill="#fff" font-size="' + box.fontSize + '" font-weight="600" font-family="sans-serif">' + escapeXml(box.lines[li]) + '</text>';
       }
-      html += '<g transform="translate(' + s.x.toFixed(1) + ',' + s.y.toFixed(1) + ')">' +
+      const pinDim = layerSpotlightMode && pin.layerId !== state.activeLayerId;
+      const pinHi = layerSpotlightMode && pin.layerId === state.activeLayerId;
+      html += '<g transform="translate(' + s.x.toFixed(1) + ',' + s.y.toFixed(1) + ')" opacity="' + (pinDim ? "0.18" : "1") + '">' +
+        (pinHi ? ('<circle cx="0" cy="0" r="14" fill="none" stroke="' + layer.color + '" stroke-width="2.5" class="qc-spot-active-ring"/>') : "") +
         '<rect x="0" y="' + (-box.h).toFixed(1) + '" width="' + box.w.toFixed(1) + '" height="' + box.h.toFixed(1) + '" rx="6" fill="' + (isSel ? "#0284c7" : "#0f172a") +
         '" fill-opacity="0.92" stroke="' + layer.color + '" stroke-width="' + (isSel ? 2.5 : 1.5) + '"/>' +
         '<circle cx="0" cy="0" r="4" fill="' + layer.color + '" stroke="#fff" stroke-width="1.2"/>' +
@@ -1244,6 +1450,24 @@
           html += '<circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="8" fill="#ffffff" stroke="#0284c7" stroke-width="2.5"/>';
         }
       }
+    }
+
+    // Active Layer Spotlight Interactive PDF CAD Tags (v2.0.23)
+    if (layerSpotlightMode && spotlightTargets.length > 0) {
+      const spLay = getLayer(state.activeLayerId);
+      const spCol = spLay ? spLay.color : "#38bdf8";
+      spotlightTargets.forEach((tgt, idx) => {
+        if (tgt.kind !== "pdf") return;
+        const s = worldToScreen(tgt.x, tgt.y);
+        const sw = Math.max(26, tgt.w * state.view.zoom + 10);
+        const sh = Math.max(18, tgt.h * state.view.zoom + 8);
+        const isCur = idx === spotlightIndex;
+        html += '<g class="qc-spot-hit" data-spot-pdf-idx="' + idx + '" transform="translate(' + s.x.toFixed(1) + ',' + s.y.toFixed(1) + ')">' +
+          (isCur ? ('<circle cx="0" cy="0" r="24" fill="none" stroke="#facc15" stroke-width="3" class="qc-spot-active-ring"/>') : "") +
+          '<rect x="' + (-sw / 2).toFixed(1) + '" y="' + (-sh / 2).toFixed(1) + '" width="' + sw.toFixed(1) + '" height="' + sh.toFixed(1) + '" rx="5" fill="' + spCol + '" fill-opacity="' + (isCur ? "0.34" : "0.18") + '" stroke="' + (isCur ? "#facc15" : spCol) + '" stroke-width="' + (isCur ? "2.8" : "1.8") + '"/>' +
+          '<title>Cấu kiện PDF: ' + escapeXml(tgt.label) + ' — Bấm để tạo ghim kiểm tra &amp; chụp ảnh lỗi ngay tại đây</title>' +
+        '</g>';
+      });
     }
 
     // PDF Text Search Highlights
@@ -1328,7 +1552,27 @@
         '" stroke="' + (hoverWorld.snapped ? "#22c55e" : "#0284c7") + '" stroke-width="1.8"/>';
     }
 
-    svg.innerHTML = html;
+        svg.innerHTML = html;
+    if (layerSpotlightMode) {
+      svg.querySelectorAll('[data-spot-pdf-idx]').forEach((g) => {
+        g.addEventListener('pointerdown', (ev) => {
+          ev.stopPropagation();
+          const idx = parseInt(g.dataset.spotPdfIdx, 10);
+          const tgt = spotlightTargets[idx];
+          if (!tgt) return;
+          spotlightIndex = idx;
+          updateSpotlightBarUi();
+          if (hasPerm('qc_edit') || hasPerm('draw')) {
+            openInlineNoteEditor({ x: tgt.x, y: tgt.y }, null);
+            if ($('inlineNoteInput')) {
+              $('inlineNoteInput').value = '[' + tgt.label + '] ';
+              $('inlineNoteInput').focus();
+            }
+            showToast('📍 Đã chọn cấu kiện [' + tgt.label + '] — nhập lỗi & chụp ảnh hiện trường!');
+          }
+        });
+      });
+    }
   }
 
   function isTouchCrosshairActive() {
@@ -2561,13 +2805,18 @@
           state.activeLayerId = lid;
           if (lay && !lay.visible) {
             lay.visible = true;
-            renderAll();
-            markDirty(true);
             showToast("Đã bật hiện lớp: " + lay.name);
-          } else {
-            renderColorRow();
-            markDirty(true);
           }
+          if (lay && String(lay.id || "").startsWith("qc_")) {
+            layerSpotlightMode = true;
+          }
+          if (layerSpotlightMode) {
+            spotlightIndex = -1;
+            computeLayerSpotlightTargets();
+            updateSpotlightBarUi();
+          }
+          renderAll();
+          markDirty(true);
         }
         lastTap = now;
       });
@@ -7418,7 +7667,7 @@
 
   const GUIDE_SECTIONS = {
     overview:
-      '<h4>1. Giới thiệu Horizon PDF Vector v2.0.22</h4>' +
+      '<h4>1. Giới thiệu Horizon PDF Vector v2.0.23</h4>' +
       '<p>Ứng dụng chạy trực tiếp trên trình duyệt (PC, Galaxy Note/S Pen, iPhone/iPad) — không cần cài đặt, dữ liệu lưu riêng theo từng file PDF và có thể đồng bộ nhiều máy qua Supabase Cloud.</p>' +
       '<h4>2. Phân quyền theo 6 Phòng ban (🔐 góc trên phải)</h4>' +
       '<ul>' +
@@ -9439,6 +9688,31 @@
     });
 
     // HUD
+    
+    // v2.0.23: Active Layer Spotlight & CAD Tag Highlight bindings
+    if ($("btnLayerSpotlight")) $("btnLayerSpotlight").addEventListener("click", () => setLayerSpotlight(!layerSpotlightMode));
+    if ($("btnSpotPrev")) $("btnSpotPrev").addEventListener("click", () => jumpToSpotlightTarget(spotlightIndex - 1));
+    if ($("btnSpotNext")) $("btnSpotNext").addEventListener("click", () => jumpToSpotlightTarget(spotlightIndex + 1));
+    if ($("btnSpotFitAll")) $("btnSpotFitAll").addEventListener("click", fitAllSpotlightTargets);
+    if ($("btnSpotClose")) $("btnSpotClose").addEventListener("click", () => setLayerSpotlight(false));
+    if ($("btnSpotCustomKw")) $("btnSpotCustomKw").addEventListener("click", () => {
+      const lid = state.activeLayerId;
+      const lay = getLayer(lid);
+      const cur = layerCustomKeywords[lid] || "";
+      const presetHint = QC_LAYER_CAD_PATTERNS[lid] ? QC_LAYER_CAD_PATTERNS[lid].desc : "VD: H1, H2, SW, C1, W250, PC2A";
+      const val = window.prompt(
+        "Nhập từ khóa ký hiệu CAD trên bản vẽ PDF cần làm nổi bật cho lớp [" + (lay ? lay.name : lid) + "] (cách nhau bằng dấu phẩy; để trống để dùng bộ lọc tự động: " + presetHint + "):",
+        cur
+      );
+      if (val === null) return;
+      layerCustomKeywords[lid] = val.trim();
+      spotlightIndex = -1;
+      computeLayerSpotlightTargets();
+      updateSpotlightBarUi();
+      renderUiSvg();
+      showToast("Đã cập nhật bộ lọc nổi bật (" + spotlightTargets.length + " đối tượng)");
+    });
+
     $("btnLabelMode").addEventListener("click", () => {
       const order = ["off", "compact", "full"];
       state.labelMode = order[(order.indexOf(state.labelMode) + 1) % order.length];
@@ -9913,7 +10187,9 @@
 
   // Expose safe read/debug API for automated QA agents
   window.__HORIZON_DEBUG__ = {
-    version: "2.0.22",
+    version: "2.0.23",
+    setLayerSpotlight,
+    getSpotlightTargets: () => spotlightTargets.slice(),
     openExternalCrewModal,
     calcExternalCrewMetrics,
     renderExternalCrewBoard,

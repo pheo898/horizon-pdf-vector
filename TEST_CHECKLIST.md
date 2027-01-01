@@ -83,3 +83,10 @@ Chưa có trình duyệt headless / Node.js trong môi trường đóng gói, n�
 - [ ] Chuyển sang **🌇 Ảnh Tan ca**, tải ảnh tan ca, chấm đếm người → kiểm tra quân số tan ca tự cập nhật.
 - [ ] Đổi giờ vào `07:00` – ra `19:00` (nghỉ trưa `1h`) → kiểm tra tự tính `11 tiếng` (`8h thường + 3h OT`), tổng giờ công tổ và thành tiền Thợ/Phụ.
 - [ ] Lưu và kiểm tra thẻ hiển thị trên `#externalCrewBoard`, bấm `🔄 Năng suất`, `📋 Copy Zalo tổ ngoài`, `⬇️ CSV tổ ngoài`.
+
+
+## Kiểm thử v2.0.23 — Chế độ Làm nổi bật Lớp & Cấu kiện trên PDF
+- [ ] Nạp bản vẽ PDF vector `H-SS4-04-001`, nạp 7 lớp Nghiệm thu → bấm vào tab lớp `Thép chờ vách, cột` hoặc `Hố H1/H2`.
+- [ ] Xác nhận thanh `#layerFocusBar` xuất hiện, các lớp khác mờ xuống 14%, các ký hiệu vách/cột hoặc H1/H2 trên PDF được khoanh sáng.
+- [ ] Bấm `◀` / `▶` và `🎯 Xem hết` để kiểm tra zoom mượt giữa các cấu kiện; bấm trực tiếp vào một khung sáng để mở ô ghi chú điền sẵn `[Tên cấu kiện]`.
+- [ ] Thử nút `🔍 Từ khóa` nhập từ khóa riêng và nút `✕` / `🔦 Nổi bật` để tắt.

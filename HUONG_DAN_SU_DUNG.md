@@ -1,4 +1,4 @@
-# HƯỚNG DẪN SỬ DỤNG HORIZON PDF VECTOR — ĐA LỚP & S PEN (v2.0.22)
+# HƯỚNG DẪN SỬ DỤNG HORIZON PDF VECTOR — ĐA LỚP & S PEN (v2.0.23)
 
 Tài liệu hướng dẫn thao tác nhanh cho Ban chỉ huy công trường, Kỹ thuật thi công, QA/QC, Hành chính – Nhân sự, QS/Kế toán và Ban QLDA/Tổng thầu.
 
