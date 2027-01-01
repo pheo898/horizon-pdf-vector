@@ -96,6 +96,8 @@
       regions: [], // { id, name, layerId, pattern, points:[{x,y}] }
       inks: [],    // { id, layerId, color, width, points:[{x,y,p}] }
       pins: [],    // { id, layerId, x, y, text }
+      progressTasks: [], // { id, name, zone, layerId, team, status, progress, planQty, doneQty, unit, startDate, dueDate, note, updatedAt }
+      laborLogs: [],     // { id, date, team, taskId, workName, workers, hoursPerWorker, wagePerDay, qtyDone, unit, normPerManDay, note, updatedAt }
       view: { zoom: 0.25, panX: 0, panY: 0 },
       spen: {
         preset: "auto",       // 'auto' | 'spen' | 'touch_pc'
@@ -143,6 +145,8 @@
   let calTargetMm = 98105;
   let toastTimer = null;
   let splitRenderNonce = 0;
+  let currentTab = "draw";
+  let laborSelectedDate = "";
   let cloudCfg = null;
   let cloudPushTimer = null;
   let cloudPollTimer = null;
@@ -239,7 +243,9 @@
     const key = docState.pdfKey;
     const hasContent = (docState.regions && docState.regions.length > 0) ||
       (docState.inks && docState.inks.length > 0) ||
-      (docState.pins && docState.pins.length > 0);
+      (docState.pins && docState.pins.length > 0) ||
+      (docState.progressTasks && docState.progressTasks.length > 0) ||
+      (docState.laborLogs && docState.laborLogs.length > 0);
     // Avoid cluttering saved PDFs with an empty scratch canvas
     if (key === SCRATCH_PDF_KEY && !hasContent) return true;
     const map = getSavedDocsMap();
@@ -2598,6 +2604,37 @@
     out.regions = Array.isArray(obj.regions) ? obj.regions.filter((r) => r && Array.isArray(r.points) && r.points.length >= 3) : [];
     out.inks = Array.isArray(obj.inks) ? obj.inks.filter((k) => k && Array.isArray(k.points) && k.points.length >= 2) : [];
     out.pins = Array.isArray(obj.pins) ? obj.pins.filter((p) => p && typeof p.x === "number" && typeof p.y === "number").map((p) => ({ ...p, text: String(p.text || "") })) : [];
+    out.progressTasks = Array.isArray(obj.progressTasks) ? obj.progressTasks.filter((t) => t && typeof t === "object").map((t, idx) => ({
+      id: t.id ? String(t.id) : ("pt_" + Date.now() + "_" + idx),
+      name: String(t.name || "").trim() || ("Hạng mục " + (idx + 1)),
+      zone: String(t.zone || ""),
+      layerId: t.layerId ? String(t.layerId) : "",
+      team: String(t.team || ""),
+      status: normalizeProgressStatus(t.status),
+      progress: Math.max(0, Math.min(100, Math.round(Number(t.progress) || 0))),
+      planQty: Math.max(0, Number(t.planQty) || 0),
+      doneQty: Math.max(0, Number(t.doneQty) || 0),
+      unit: String(t.unit || "m²"),
+      startDate: String(t.startDate || ""),
+      dueDate: String(t.dueDate || ""),
+      note: String(t.note || ""),
+      updatedAt: Number(t.updatedAt) || Date.now()
+    })) : [];
+    out.laborLogs = Array.isArray(obj.laborLogs) ? obj.laborLogs.filter((l) => l && typeof l === "object").map((l, idx) => ({
+      id: l.id ? String(l.id) : ("lb_" + Date.now() + "_" + idx),
+      date: String(l.date || todayIsoDate()),
+      team: String(l.team || ""),
+      taskId: l.taskId ? String(l.taskId) : "",
+      workName: String(l.workName || "").trim() || "Công việc thi công",
+      workers: Math.max(0.5, Number(l.workers) || 1),
+      hoursPerWorker: Math.max(0.5, Math.min(24, Number(l.hoursPerWorker) || 8)),
+      wagePerDay: Math.max(0, Number(l.wagePerDay) || 0),
+      qtyDone: Math.max(0, Number(l.qtyDone) || 0),
+      unit: String(l.unit || "m²"),
+      normPerManDay: Math.max(0, Number(l.normPerManDay) || 0),
+      note: String(l.note || ""),
+      updatedAt: Number(l.updatedAt) || Date.now()
+    })) : [];
     return { normalized: out, hasValidView };
   }
 
@@ -4272,11 +4309,863 @@
   }
 
   function switchTab(tab) {
-    const isSplit = tab === "split";
+    const valid = (tab === "split" || tab === "progress" || tab === "labor") ? tab : "draw";
+    currentTab = valid;
+    const isDraw = valid === "draw";
+    const isSplit = valid === "split";
+    const isProgress = valid === "progress";
+    const isLabor = valid === "labor";
     $("viewSplit").classList.toggle("is-open", isSplit);
-    $("btnTabDraw").classList.toggle("btn-primary", !isSplit);
+    if ($("viewProgress")) $("viewProgress").classList.toggle("is-open", isProgress);
+    if ($("viewLabor")) $("viewLabor").classList.toggle("is-open", isLabor);
+    $("btnTabDraw").classList.toggle("btn-primary", isDraw);
     $("btnTabSplit").classList.toggle("btn-primary", isSplit);
+    if ($("btnTabProgress")) $("btnTabProgress").classList.toggle("btn-primary", isProgress);
+    if ($("btnTabLabor")) $("btnTabLabor").classList.toggle("btn-primary", isLabor);
+    const dock = $("bottomDock");
+    if (dock) dock.style.display = (isProgress || isLabor) ? "none" : "";
     if (isSplit) renderSplitView();
+    if (isProgress) renderProgressView();
+    if (isLabor) renderLaborView();
+  }
+
+  // =========================================================================
+  // 9B. CONSTRUCTION PROGRESS TRACKING & DAILY LABOR EFFICIENCY (v2.0.11)
+  // =========================================================================
+  const PROGRESS_STATUSES = ["Đang chờ", "Đang làm", "Chờ nghiệm thu", "Đã hoàn thành", "Tạm dừng"];
+  const PROGRESS_STATUS_ORDER = {
+    "Đang làm": 0,
+    "Chờ nghiệm thu": 1,
+    "Đang chờ": 2,
+    "Tạm dừng": 3,
+    "Đã hoàn thành": 4
+  };
+
+  function todayIsoDate() {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return y + "-" + m + "-" + day;
+  }
+
+  function shiftIsoDate(iso, deltaDays) {
+    const base = iso && /^\d{4}-\d{2}-\d{2}$/.test(iso) ? new Date(iso + "T12:00:00") : new Date();
+    base.setDate(base.getDate() + deltaDays);
+    const y = base.getFullYear();
+    const m = String(base.getMonth() + 1).padStart(2, "0");
+    const day = String(base.getDate()).padStart(2, "0");
+    return y + "-" + m + "-" + day;
+  }
+
+  function formatViDate(iso) {
+    if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso || "—";
+    const p = iso.split("-");
+    return p[2] + "/" + p[1] + "/" + p[0];
+  }
+
+  function formatNum(val, maxDec = 2) {
+    const n = Number(val);
+    if (!isFinite(n)) return "0";
+    return n.toLocaleString("vi-VN", { maximumFractionDigits: maxDec });
+  }
+
+  function formatVnd(val) {
+    const n = Math.round(Number(val) || 0);
+    return n.toLocaleString("vi-VN") + " đ";
+  }
+
+  function normalizeProgressStatus(raw) {
+    const s = String(raw || "").trim();
+    if (s === "Hoàn thành" || s === "Đã hoàn thành") return "Đã hoàn thành";
+    if (s === "Đang làm") return "Đang làm";
+    if (s === "Chờ nghiệm thu") return "Chờ nghiệm thu";
+    if (s === "Tạm dừng") return "Tạm dừng";
+    return "Đang chờ";
+  }
+
+  function statusMeta(st) {
+    const norm = normalizeProgressStatus(st);
+    if (norm === "Đang làm") return { label: "🔨 Đang làm", cls: "st-doing", border: "#38bdf8" };
+    if (norm === "Chờ nghiệm thu") return { label: "🔍 Chờ nghiệm thu", cls: "st-inspect", border: "#a855f7" };
+    if (norm === "Đã hoàn thành") return { label: "✅ Đã hoàn thành", cls: "st-done", border: "#22c55e" };
+    if (norm === "Tạm dừng") return { label: "⏸️ Tạm dừng", cls: "st-paused", border: "#ef4444" };
+    return { label: "⏳ Đang chờ", cls: "st-waiting", border: "#64748b" };
+  }
+
+  function csvEscape(val) {
+    const s = String(val === undefined || val === null ? "" : val);
+    if (/[",\n\r]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
+    return s;
+  }
+
+  function downloadCsvText(csvText, filename) {
+    try {
+      const bomText = "\uFEFF" + csvText;
+      if (isIosDevice()) {
+        const bytes = new TextEncoder().encode(bomText);
+        openFileReadyModal(bytes, "text/csv;charset=utf-8", filename);
+        return;
+      }
+      const blob = new Blob([bomText], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      triggerAnchorDownload(url, filename);
+      setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 60000);
+      showToast("Đã xuất file " + filename);
+    } catch (_) {
+      showToast("Không xuất được file CSV");
+    }
+  }
+
+  function syncLayersToProgressTasks(silent) {
+    if (!Array.isArray(state.progressTasks)) state.progressTasks = [];
+    let added = 0;
+    let updated = 0;
+    for (const l of state.layers) {
+      const st = layerStats(l.id);
+      const n = l.note || {};
+      const hasInfo = st.count > 0 || (n.itemName && n.itemName.trim()) || (n.detail && n.detail.trim());
+      if (!hasInfo) continue;
+      const existing = state.progressTasks.find((t) => t.layerId === l.id);
+      const measuredM2 = Number(st.totalM2.toFixed(2));
+      if (existing) {
+        if (measuredM2 > 0 && existing.unit === "m²") {
+          existing.planQty = measuredM2;
+          if (existing.status === "Đã hoàn thành") existing.doneQty = measuredM2;
+          updated++;
+        }
+        if (!existing.team && n.team) existing.team = n.team;
+        if (!existing.zone && n.elevation) existing.zone = "CĐ: " + n.elevation;
+        existing.updatedAt = Date.now();
+      } else {
+        const normSt = normalizeProgressStatus(n.status);
+        const pct = normSt === "Đã hoàn thành" ? 100 : Math.max(0, Math.min(100, Number(n.progress) || 0));
+        state.progressTasks.push({
+          id: "pt_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
+          name: (n.itemName && n.itemName.trim()) ? n.itemName.trim() : ("Phân khu lớp " + l.name),
+          zone: n.elevation ? ("CĐ: " + n.elevation) : (st.count + " vùng bản vẽ"),
+          layerId: l.id,
+          team: n.team || "",
+          status: normSt,
+          progress: pct,
+          planQty: measuredM2,
+          doneQty: measuredM2 > 0 ? Number(((measuredM2 * pct) / 100).toFixed(2)) : 0,
+          unit: "m²",
+          startDate: todayIsoDate(),
+          dueDate: "",
+          note: n.detail || "",
+          updatedAt: Date.now()
+        });
+        added++;
+      }
+    }
+    if (added > 0 || updated > 0) {
+      markDirty(true);
+      if (currentTab === "progress") renderProgressView();
+      if (!silent) showToast("Đã đồng bộ bản vẽ: +" + added + " mới, " + updated + " cập nhật m²");
+    } else if (!silent) {
+      showToast("Chưa có lớp màu nào có vùng vẽ hoặc ghi chú để đồng bộ");
+    }
+    return { added, updated };
+  }
+
+  function getProgressSummary() {
+    const tasks = Array.isArray(state.progressTasks) ? state.progressTasks : [];
+    const counts = { total: tasks.length, doing: 0, waiting: 0, inspect: 0, done: 0, paused: 0, overdue: 0 };
+    const today = todayIsoDate();
+    let pctSum = 0;
+    for (const t of tasks) {
+      const st = normalizeProgressStatus(t.status);
+      if (st === "Đang làm") counts.doing++;
+      else if (st === "Chờ nghiệm thu") counts.inspect++;
+      else if (st === "Đã hoàn thành") counts.done++;
+      else if (st === "Tạm dừng") counts.paused++;
+      else counts.waiting++;
+      pctSum += Math.max(0, Math.min(100, Number(t.progress) || 0));
+      if (t.dueDate && t.dueDate < today && st !== "Đã hoàn thành") counts.overdue++;
+    }
+    counts.avgProgress = tasks.length > 0 ? Math.round(pctSum / tasks.length) : 0;
+    return counts;
+  }
+
+  function syncTaskBackToLayer(task) {
+    if (!task || !task.layerId) return;
+    const l = getLayer(task.layerId);
+    if (!l) return;
+    if (!l.note) l.note = { itemName: "", team: "", elevation: "", status: "Chưa làm", progress: 0, detail: "" };
+    l.note.status = task.status === "Đã hoàn thành" ? "Hoàn thành" : (task.status === "Đang chờ" ? "Chưa làm" : task.status);
+    l.note.progress = Math.max(0, Math.min(100, Math.round(Number(task.progress) || 0)));
+    if (task.team) l.note.team = task.team;
+    if (task.name) l.note.itemName = task.name;
+    renderLegend();
+  }
+
+  function renderProgressView() {
+    const kpiBox = $("progKpiStrip");
+    const overallBox = $("progOverallWrap");
+    const listBox = $("progList");
+    if (!kpiBox || !listBox) return;
+    if (!Array.isArray(state.progressTasks)) state.progressTasks = [];
+
+    const summary = getProgressSummary();
+    const activeFilter = ($("progStatusFilter") && $("progStatusFilter").value) || "all";
+    const searchQ = (($("progSearchInput") && $("progSearchInput").value) || "").trim().toLowerCase();
+    const sortBy = ($("progSortSelect") && $("progSortSelect").value) || "status";
+    const today = todayIsoDate();
+
+    const kpis = [
+      { key: "all", label: "Tổng hạng mục", val: summary.total, sub: "Tiến độ TB: " + summary.avgProgress + "%", cls: "kpi-ok" },
+      { key: "Đang làm", label: "🔨 Đang làm", val: summary.doing, sub: "Đang triển khai", cls: "kpi-ok" },
+      { key: "Đang chờ", label: "⏳ Đang chờ", val: summary.waiting, sub: "Chưa khởi công", cls: "" },
+      { key: "Chờ nghiệm thu", label: "🔍 Chờ nghiệm thu", val: summary.inspect, sub: "Chờ kiểm tra TVGS", cls: "kpi-warn" },
+      { key: "Đã hoàn thành", label: "✅ Đã hoàn thành", val: summary.done, sub: "Đạt 100%", cls: "kpi-good" },
+      { key: "Tạm dừng", label: "⏸️ Tạm dừng", val: summary.paused, sub: summary.overdue > 0 ? ("⚠️ " + summary.overdue + " quá hạn") : "Vướng mắc", cls: summary.paused > 0 || summary.overdue > 0 ? "kpi-bad" : "" }
+    ];
+
+    kpiBox.innerHTML = kpis.map((k) =>
+      '<div class="kpi-card is-clickable' + (activeFilter === k.key ? " is-selected" : "") + '" data-prog-kpi="' + escapeHtml(k.key) + '">' +
+        '<span class="kpi-label">' + escapeHtml(k.label) + '</span>' +
+        '<span class="kpi-val ' + k.cls + '">' + k.val + '</span>' +
+        '<span class="kpi-sub">' + escapeHtml(k.sub) + '</span>' +
+      '</div>'
+    ).join("");
+
+    kpiBox.querySelectorAll("[data-prog-kpi]").forEach((el) => {
+      el.addEventListener("click", () => {
+        if ($("progStatusFilter")) $("progStatusFilter").value = el.dataset.progKpi;
+        renderProgressView();
+      });
+    });
+
+    if (overallBox) {
+      const fillColor = summary.avgProgress >= 80 ? "#22c55e" : (summary.avgProgress >= 40 ? "#38bdf8" : "#f59e0b");
+      overallBox.innerHTML =
+        '<div class="prog-overall-head">' +
+          '<strong>📈 Tiến độ tổng thể dự án (' + escapeHtml(state.pdfName || "Bản vẽ hiện tại") + ')</strong>' +
+          '<span><strong style="color:' + fillColor + ';">' + summary.avgProgress + '%</strong> · ' + summary.done + '/' + summary.total + ' hạng mục hoàn thành' +
+            (summary.overdue > 0 ? ' · <span class="due-overdue">⚠️ ' + summary.overdue + ' quá hạn</span>' : "") + '</span>' +
+        '</div>' +
+        '<div class="prog-track"><div class="prog-fill" style="width:' + summary.avgProgress + '%;background:' + fillColor + ';"></div></div>';
+    }
+
+    let items = state.progressTasks.slice();
+    if (activeFilter !== "all") {
+      items = items.filter((t) => normalizeProgressStatus(t.status) === activeFilter);
+    }
+    if (searchQ) {
+      items = items.filter((t) =>
+        (t.name || "").toLowerCase().includes(searchQ) ||
+        (t.zone || "").toLowerCase().includes(searchQ) ||
+        (t.team || "").toLowerCase().includes(searchQ) ||
+        (t.note || "").toLowerCase().includes(searchQ)
+      );
+    }
+    items.sort((a, b) => {
+      if (sortBy === "due") {
+        const da = a.dueDate || "9999-99-99";
+        const db = b.dueDate || "9999-99-99";
+        return da.localeCompare(db);
+      }
+      if (sortBy === "progress_asc") return (a.progress || 0) - (b.progress || 0);
+      if (sortBy === "progress_desc") return (b.progress || 0) - (a.progress || 0);
+      if (sortBy === "updated") return (b.updatedAt || 0) - (a.updatedAt || 0);
+      const oa = PROGRESS_STATUS_ORDER[normalizeProgressStatus(a.status)] ?? 9;
+      const ob = PROGRESS_STATUS_ORDER[normalizeProgressStatus(b.status)] ?? 9;
+      if (oa !== ob) return oa - ob;
+      return (b.updatedAt || 0) - (a.updatedAt || 0);
+    });
+
+    if (items.length === 0) {
+      listBox.innerHTML =
+        '<div class="empty-panel-state">' +
+          '<strong>Chưa có hạng mục tiến độ nào' + (activeFilter !== "all" || searchQ ? " khớp bộ lọc" : "") + '</strong>' +
+          '<span>Bấm <b>➕ Thêm hạng mục</b> để tạo mới hoặc bấm <b>🔄 Đồng bộ từ bản vẽ</b> để lấy tự động các lớp màu &amp; diện tích m² đã khoanh.</span>' +
+        '</div>';
+      return;
+    }
+
+    listBox.innerHTML = items.map((t) => {
+      const normSt = normalizeProgressStatus(t.status);
+      const meta = statusMeta(normSt);
+      const layer = t.layerId ? getLayer(t.layerId) : null;
+      const borderCol = layer ? layer.color : meta.border;
+      const isOverdue = !!(t.dueDate && t.dueDate < today && normSt !== "Đã hoàn thành");
+      const pct = Math.max(0, Math.min(100, Math.round(Number(t.progress) || 0)));
+      const qtyText = (t.planQty > 0 || t.doneQty > 0)
+        ? (formatNum(t.doneQty) + (t.planQty > 0 ? (" / " + formatNum(t.planQty)) : "") + " " + escapeHtml(t.unit || "m²"))
+        : "Chưa nhập KL";
+      const layerBadge = layer
+        ? '<span class="doc-badge" style="border-color:' + escapeHtml(layer.color) + ';background:rgba(15,23,42,0.7);color:#f8fafc;">' +
+            '<span class="swatch-dot" style="display:inline-block;width:8px;height:8px;margin-right:4px;vertical-align:middle;background:' + escapeHtml(layer.color) + ';"></span>' +
+            escapeHtml(layer.name) + '</span>'
+        : "";
+      return '<div class="prog-card" style="border-left-color:' + escapeHtml(borderCol) + ';">' +
+        '<div class="prog-card-top">' +
+          '<div class="prog-card-title">' + escapeHtml(t.name) + layerBadge + '</div>' +
+          '<span class="status-pill ' + meta.cls + '">' + meta.label + '</span>' +
+        '</div>' +
+        '<div class="prog-meta-row">' +
+          (t.zone ? '<span>📍 ' + escapeHtml(t.zone) + '</span>' : "") +
+          (t.team ? '<span>👷 ' + escapeHtml(t.team) + '</span>' : "") +
+          '<span>📐 KL: <strong>' + qtyText + '</strong></span>' +
+          (t.startDate ? '<span>🗓️ BĐ: ' + formatViDate(t.startDate) + '</span>' : "") +
+          (t.dueDate ? '<span class="' + (isOverdue ? "due-overdue" : "") + '">⏰ Hạn: ' + formatViDate(t.dueDate) + (isOverdue ? " (Quá hạn)" : "") + '</span>' : "") +
+        '</div>' +
+        '<div class="prog-card-controls">' +
+          '<select data-prog-st="' + escapeHtml(t.id) + '" aria-label="Đổi trạng thái" style="padding:4px 7px;font-size:12px;">' +
+            PROGRESS_STATUSES.map((s) => '<option value="' + s + '"' + (normSt === s ? " selected" : "") + '>' + s + '</option>').join("") +
+          '</select>' +
+          '<div class="prog-slider-wrap">' +
+            '<input type="range" min="0" max="100" step="5" value="' + pct + '" data-prog-pct="' + escapeHtml(t.id) + '">' +
+            '<strong style="min-width:36px;text-align:right;font-size:12px;color:#38bdf8;">' + pct + '%</strong>' +
+          '</div>' +
+        '</div>' +
+        (t.note ? '<div style="font-size:11.5px;color:#94a3b8;">📝 ' + escapeHtml(t.note) + '</div>' : "") +
+        '<div class="prog-card-actions">' +
+          (layer ? '<button type="button" data-prog-jump="' + escapeHtml(layer.id) + '" title="Mở bản vẽ và chọn lớp màu này">🎯 Xem bản vẽ</button>' : "") +
+          '<button type="button" data-prog-labor="' + escapeHtml(t.id) + '" title="Ghi nhận công nhật cho hạng mục này">👷 Chấm công</button>' +
+          '<button type="button" data-prog-edit="' + escapeHtml(t.id) + '">✏️ Sửa</button>' +
+          '<button type="button" class="btn-danger" data-prog-del="' + escapeHtml(t.id) + '">🗑️</button>' +
+        '</div>' +
+      '</div>';
+    }).join("");
+
+    listBox.querySelectorAll("[data-prog-st]").forEach((sel) => {
+      sel.addEventListener("change", () => {
+        const t = state.progressTasks.find((x) => x.id === sel.dataset.progSt);
+        if (!t) return;
+        t.status = normalizeProgressStatus(sel.value);
+        if (t.status === "Đã hoàn thành") {
+          t.progress = 100;
+          if (t.planQty > 0) t.doneQty = t.planQty;
+        } else if (t.status === "Đang làm" && t.progress === 0) {
+          t.progress = 10;
+        }
+        t.updatedAt = Date.now();
+        syncTaskBackToLayer(t);
+        markDirty(true);
+        renderProgressView();
+      });
+    });
+
+    listBox.querySelectorAll("[data-prog-pct]").forEach((rng) => {
+      rng.addEventListener("input", () => {
+        const t = state.progressTasks.find((x) => x.id === rng.dataset.progPct);
+        if (!t) return;
+        const v = parseInt(rng.value, 10) || 0;
+        t.progress = v;
+        if (t.planQty > 0) t.doneQty = Number(((t.planQty * v) / 100).toFixed(2));
+        if (v === 100) t.status = "Đã hoàn thành";
+        else if (v > 0 && t.status === "Đang chờ") t.status = "Đang làm";
+        t.updatedAt = Date.now();
+        if (rng.nextElementSibling) rng.nextElementSibling.textContent = v + "%";
+        syncTaskBackToLayer(t);
+        markDirty(true);
+      });
+      rng.addEventListener("change", () => renderProgressView());
+    });
+
+    listBox.querySelectorAll("[data-prog-jump]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const lid = btn.dataset.progJump;
+        const l = getLayer(lid);
+        if (l) {
+          l.visible = true;
+          state.activeLayerId = lid;
+          renderAll();
+        }
+        switchTab("draw");
+        showToast("Đang chọn lớp màu: " + (l ? l.name : lid));
+      });
+    });
+
+    listBox.querySelectorAll("[data-prog-labor]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const t = state.progressTasks.find((x) => x.id === btn.dataset.progLabor);
+        if (!t) return;
+        switchTab("labor");
+        openLaborModal(null, { taskId: t.id, workName: t.name, team: t.team, unit: t.unit });
+      });
+    });
+
+    listBox.querySelectorAll("[data-prog-edit]").forEach((btn) => {
+      btn.addEventListener("click", () => openProgressModal(btn.dataset.progEdit));
+    });
+
+    listBox.querySelectorAll("[data-prog-del]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (!window.confirm("Xóa hạng mục tiến độ này?")) return;
+        state.progressTasks = state.progressTasks.filter((x) => x.id !== btn.dataset.progDel);
+        markDirty(true);
+        renderProgressView();
+      });
+    });
+  }
+
+  function openProgressModal(editId) {
+    const layerSel = $("progLayerSelect");
+    if (layerSel) {
+      layerSel.innerHTML = '<option value="">-- Không liên kết lớp màu --</option>' +
+        state.layers.map((l) => {
+          const st = layerStats(l.id);
+          return '<option value="' + escapeHtml(l.id) + '">' + escapeHtml(l.name) + ' (' + st.totalM2.toFixed(1) + ' m²)</option>';
+        }).join("");
+    }
+    const existing = editId ? (state.progressTasks || []).find((x) => x.id === editId) : null;
+    $("modalProgTitle").textContent = existing ? "✏️ Sửa hạng mục tiến độ" : "📊 Thêm hạng mục tiến độ thi công";
+    $("progEditId").value = existing ? existing.id : "";
+    $("progNameInput").value = existing ? existing.name : "";
+    $("progZoneInput").value = existing ? existing.zone : "";
+    $("progTeamInput").value = existing ? existing.team : "";
+    $("progLayerSelect").value = existing ? (existing.layerId || "") : "";
+    $("progStatusInput").value = existing ? normalizeProgressStatus(existing.status) : "Đang làm";
+    $("progPlanQtyInput").value = existing && existing.planQty ? existing.planQty : "";
+    $("progDoneQtyInput").value = existing && existing.doneQty ? existing.doneQty : "";
+    $("progUnitInput").value = existing ? (existing.unit || "m²") : "m²";
+    const pct = existing ? Math.round(Number(existing.progress) || 0) : 0;
+    $("progPctInput").value = pct;
+    $("progPctVal").textContent = pct + "%";
+    $("progStartInput").value = existing ? (existing.startDate || "") : todayIsoDate();
+    $("progDueInput").value = existing ? (existing.dueDate || "") : "";
+    $("progNoteInput").value = existing ? (existing.note || "") : "";
+    openModal("modalProgressItem");
+  }
+
+  function saveProgressModal() {
+    const name = ($("progNameInput").value || "").trim();
+    if (!name) { showToast("Vui lòng nhập tên hạng mục"); return; }
+    if (!Array.isArray(state.progressTasks)) state.progressTasks = [];
+    const editId = ($("progEditId").value || "").trim();
+    const status = normalizeProgressStatus($("progStatusInput").value);
+    const planQty = Math.max(0, parseFloat($("progPlanQtyInput").value) || 0);
+    let doneQty = Math.max(0, parseFloat($("progDoneQtyInput").value) || 0);
+    let progress = Math.max(0, Math.min(100, parseInt($("progPctInput").value, 10) || 0));
+    if (status === "Đã hoàn thành") {
+      progress = 100;
+      if (planQty > 0 && doneQty === 0) doneQty = planQty;
+    } else if (planQty > 0 && doneQty > 0 && progress === 0) {
+      progress = Math.min(100, Math.round((doneQty / planQty) * 100));
+    }
+    const payload = {
+      id: editId || ("pt_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6)),
+      name,
+      zone: ($("progZoneInput").value || "").trim(),
+      layerId: $("progLayerSelect").value || "",
+      team: ($("progTeamInput").value || "").trim(),
+      status,
+      progress,
+      planQty,
+      doneQty,
+      unit: $("progUnitInput").value || "m²",
+      startDate: $("progStartInput").value || "",
+      dueDate: $("progDueInput").value || "",
+      note: ($("progNoteInput").value || "").trim(),
+      updatedAt: Date.now()
+    };
+    const idx = state.progressTasks.findIndex((x) => x.id === payload.id);
+    if (idx >= 0) state.progressTasks[idx] = payload;
+    else state.progressTasks.unshift(payload);
+    syncTaskBackToLayer(payload);
+    markDirty(true);
+    closeModal("modalProgressItem");
+    renderProgressView();
+    showToast(idx >= 0 ? "Đã cập nhật hạng mục tiến độ" : "Đã thêm hạng mục tiến độ mới");
+  }
+
+  function buildProgressZaloSummary() {
+    const summary = getProgressSummary();
+    const tasks = state.progressTasks || [];
+    const lines = [
+      "📊 BÁO CÁO TIẾN ĐỘ THI CÔNG — " + formatViDate(todayIsoDate()),
+      state.pdfName ? ("📄 Bản vẽ: " + state.pdfName) : "📄 Dự án Horizon",
+      "📈 Tổng quan: " + summary.avgProgress + "% (" + summary.done + "/" + summary.total + " hoàn thành | " + summary.doing + " đang làm | " + summary.waiting + " đang chờ | " + summary.inspect + " chờ NT" + (summary.paused > 0 ? (" | " + summary.paused + " tạm dừng") : "") + ")",
+      "--------------------------------"
+    ];
+    const groups = ["Đang làm", "Chờ nghiệm thu", "Đang chờ", "Tạm dừng", "Đã hoàn thành"];
+    for (const st of groups) {
+      const list = tasks.filter((t) => normalizeProgressStatus(t.status) === st);
+      if (list.length === 0) continue;
+      lines.push(statusMeta(st).label.toUpperCase() + " (" + list.length + "):");
+      for (const t of list) {
+        const qty = (t.planQty > 0 || t.doneQty > 0) ? (" | KL: " + formatNum(t.doneQty) + (t.planQty > 0 ? ("/" + formatNum(t.planQty)) : "") + " " + t.unit) : "";
+        lines.push("  • " + t.name + " — " + (t.progress || 0) + "%" + qty + (t.team ? (" (" + t.team + ")") : "") + (t.note ? (" — " + t.note) : ""));
+      }
+    }
+    return lines.join("\n");
+  }
+
+  function exportProgressCsv() {
+    const header = ["Hạng mục", "Khu vực", "Tổ đội", "Trạng thái", "Tiến độ (%)", "KL kế hoạch", "KL đã làm", "Đơn vị", "Ngày bắt đầu", "Hạn hoàn thành", "Ghi chú"];
+    const rows = (state.progressTasks || []).map((t) => [
+      t.name, t.zone, t.team, normalizeProgressStatus(t.status), t.progress || 0, t.planQty || 0, t.doneQty || 0, t.unit || "m²", t.startDate || "", t.dueDate || "", t.note || ""
+    ]);
+    const csv = [header].concat(rows).map((r) => r.map(csvEscape).join(",")).join("\r\n");
+    downloadCsvText(csv, "horizon_tien_do_" + todayIsoDate() + ".csv");
+  }
+
+  // --- Daily Labor Management & Efficiency Evaluation ---
+  function calcLaborMetrics(log) {
+    const workers = Math.max(0, Number(log && log.workers) || 0);
+    const hoursPerWorker = Math.max(0, Number(log && log.hoursPerWorker) || 8);
+    const totalHours = workers * hoursPerWorker;
+    const manDays = totalHours / 8;
+    const qtyDone = Math.max(0, Number(log && log.qtyDone) || 0);
+    const norm = Math.max(0, Number(log && log.normPerManDay) || 0);
+    const wage = Math.max(0, Number(log && log.wagePerDay) || 0);
+    const actualProd = manDays > 0 ? (qtyDone / manDays) : 0;
+    const efficiencyPct = (norm > 0 && manDays > 0) ? ((actualProd / norm) * 100) : null;
+    const totalCost = manDays * wage;
+    const unitLaborCost = qtyDone > 0 ? (totalCost / qtyDone) : 0;
+    let grade = "Chưa đặt định mức";
+    let gradeClass = "eff-na";
+    let borderColor = "#64748b";
+    if (efficiencyPct !== null) {
+      if (efficiencyPct >= 105) { grade = "Vượt định mức"; gradeClass = "eff-high"; borderColor = "#22c55e"; }
+      else if (efficiencyPct >= 90) { grade = "Đạt hiệu quả"; gradeClass = "eff-ok"; borderColor = "#38bdf8"; }
+      else if (efficiencyPct >= 75) { grade = "Cần cải thiện"; gradeClass = "eff-warn"; borderColor = "#f59e0b"; }
+      else { grade = "Kém hiệu quả"; gradeClass = "eff-low"; borderColor = "#ef4444"; }
+    }
+    return { workers, hoursPerWorker, totalHours, manDays, qtyDone, norm, wage, actualProd, efficiencyPct, totalCost, unitLaborCost, grade, gradeClass, borderColor };
+  }
+
+  function getFilteredLaborLogs(opts) {
+    const logs = Array.isArray(state.laborLogs) ? state.laborLogs : [];
+    const refDate = (opts && opts.date) || laborSelectedDate || todayIsoDate();
+    const range = (opts && opts.range) || ($("laborRangeMode") ? $("laborRangeMode").value : "day");
+    const team = (opts && opts.team) || ($("laborTeamFilter") ? $("laborTeamFilter").value : "all");
+    const min7d = shiftIsoDate(refDate, -6);
+    return logs.filter((l) => {
+      if (range === "day" && l.date !== refDate) return false;
+      if (range === "7d" && (l.date < min7d || l.date > refDate)) return false;
+      if (team !== "all" && (l.team || "Chưa rõ tổ đội") !== team) return false;
+      return true;
+    }).sort((a, b) => (b.date || "").localeCompare(a.date || "") || ((b.updatedAt || 0) - (a.updatedAt || 0)));
+  }
+
+  function getLaborSummary(opts) {
+    const items = getFilteredLaborLogs(opts);
+    let totalWorkers = 0;
+    let totalManDays = 0;
+    let totalCost = 0;
+    let weightedEffNum = 0;
+    let weightedEffDen = 0;
+    let goodCount = 0;
+    let lowCount = 0;
+    const byTeam = {};
+    for (const l of items) {
+      const m = calcLaborMetrics(l);
+      totalWorkers += m.workers;
+      totalManDays += m.manDays;
+      totalCost += m.totalCost;
+      if (m.efficiencyPct !== null) {
+        weightedEffNum += m.efficiencyPct * m.manDays;
+        weightedEffDen += m.manDays;
+        if (m.efficiencyPct >= 90) goodCount++;
+        else lowCount++;
+      }
+      const tKey = (l.team && l.team.trim()) ? l.team.trim() : "Chưa rõ tổ đội";
+      if (!byTeam[tKey]) byTeam[tKey] = { team: tKey, manDays: 0, cost: 0, effNum: 0, effDen: 0, entries: 0 };
+      byTeam[tKey].manDays += m.manDays;
+      byTeam[tKey].cost += m.totalCost;
+      byTeam[tKey].entries++;
+      if (m.efficiencyPct !== null) {
+        byTeam[tKey].effNum += m.efficiencyPct * m.manDays;
+        byTeam[tKey].effDen += m.manDays;
+      }
+    }
+    const avgEff = weightedEffDen > 0 ? (weightedEffNum / weightedEffDen) : null;
+    const teams = Object.values(byTeam).map((t) => ({
+      team: t.team,
+      manDays: t.manDays,
+      cost: t.cost,
+      entries: t.entries,
+      avgEff: t.effDen > 0 ? (t.effNum / t.effDen) : null
+    })).sort((a, b) => (b.avgEff ?? -1) - (a.avgEff ?? -1));
+    return { count: items.length, totalWorkers, totalManDays, totalCost, avgEff, goodCount, lowCount, teams, items };
+  }
+
+  function renderLaborView() {
+    const kpiBox = $("laborKpiStrip");
+    const benchBox = $("laborTeamBench");
+    const listBox = $("laborList");
+    if (!kpiBox || !listBox) return;
+    if (!Array.isArray(state.laborLogs)) state.laborLogs = [];
+    if (!laborSelectedDate) laborSelectedDate = todayIsoDate();
+    if ($("laborDateInput") && $("laborDateInput").value !== laborSelectedDate) {
+      $("laborDateInput").value = laborSelectedDate;
+    }
+
+    const teamSel = $("laborTeamFilter");
+    if (teamSel) {
+      const curTeam = teamSel.value || "all";
+      const allTeams = Array.from(new Set(state.laborLogs.map((l) => (l.team && l.team.trim()) ? l.team.trim() : "Chưa rõ tổ đội"))).sort();
+      teamSel.innerHTML = '<option value="all">Tất cả tổ đội</option>' +
+        allTeams.map((t) => '<option value="' + escapeHtml(t) + '"' + (curTeam === t ? " selected" : "") + '>' + escapeHtml(t) + '</option>').join("");
+    }
+
+    const sum = getLaborSummary();
+    const effValText = sum.avgEff !== null ? (Math.round(sum.avgEff) + "%") : "—";
+    const effCls = sum.avgEff === null ? "" : (sum.avgEff >= 105 ? "kpi-good" : (sum.avgEff >= 90 ? "kpi-ok" : (sum.avgEff >= 75 ? "kpi-warn" : "kpi-bad")));
+    const effSub = sum.avgEff === null ? "Nhập định mức để chấm điểm" : (sum.avgEff >= 105 ? "🟢 Vượt định mức chung" : (sum.avgEff >= 90 ? "🔵 Sử dụng công hiệu quả" : (sum.avgEff >= 75 ? "🟡 Dưới chuẩn — cần rà soát" : "🔴 Lãng phí công cao")));
+
+    kpiBox.innerHTML =
+      '<div class="kpi-card">' +
+        '<span class="kpi-label">👷 Tổng ngày công (8h)</span>' +
+        '<span class="kpi-val kpi-ok">' + formatNum(sum.totalManDays, 2) + ' công</span>' +
+        '<span class="kpi-sub">' + formatNum(sum.totalWorkers, 1) + ' lượt thợ · ' + sum.count + ' mục</span>' +
+      '</div>' +
+      '<div class="kpi-card">' +
+        '<span class="kpi-label">⚡ Hiệu suất công nhân TB</span>' +
+        '<span class="kpi-val ' + effCls + '">' + effValText + '</span>' +
+        '<span class="kpi-sub">' + escapeHtml(effSub) + '</span>' +
+      '</div>' +
+      '<div class="kpi-card">' +
+        '<span class="kpi-label">💰 Chi phí công nhật</span>' +
+        '<span class="kpi-val">' + formatVnd(sum.totalCost) + '</span>' +
+        '<span class="kpi-sub">Theo đơn giá đã nhập</span>' +
+      '</div>' +
+      '<div class="kpi-card">' +
+        '<span class="kpi-label">📊 Đạt / Chưa đạt định mức</span>' +
+        '<span class="kpi-val"><span class="kpi-good">' + sum.goodCount + '</span> / <span class="kpi-bad">' + sum.lowCount + '</span></span>' +
+        '<span class="kpi-sub">Đạt ≥90% vs &lt;90% định mức</span>' +
+      '</div>';
+
+    if (benchBox) {
+      if (sum.teams.length === 0) {
+        benchBox.style.display = "none";
+      } else {
+        benchBox.style.display = "flex";
+        benchBox.innerHTML =
+          '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">' +
+            '<strong style="font-size:12.5px;">🏆 So sánh hiệu quả sử dụng nhân công theo tổ đội</strong>' +
+            '<small style="color:#94a3b8;">Mục tiêu chuẩn: 100% định mức</small>' +
+          '</div>' +
+          sum.teams.map((t) => {
+            const pct = t.avgEff !== null ? Math.round(t.avgEff) : null;
+            const barW = pct !== null ? Math.max(4, Math.min(100, Math.round((pct / 130) * 100))) : 0;
+            const barCol = pct === null ? "#64748b" : (pct >= 105 ? "#22c55e" : (pct >= 90 ? "#38bdf8" : (pct >= 75 ? "#f59e0b" : "#ef4444")));
+            return '<div class="labor-bench-row">' +
+              '<div class="labor-bench-head">' +
+                '<span><strong>' + escapeHtml(t.team) + '</strong> (' + formatNum(t.manDays, 2) + ' công · ' + formatVnd(t.cost) + ')</span>' +
+                '<strong style="color:' + barCol + ';">' + (pct !== null ? (pct + "% định mức") : "Chưa có định mức") + '</strong>' +
+              '</div>' +
+              '<div class="prog-track"><div class="prog-fill" style="width:' + barW + '%;background:' + barCol + ';"></div></div>' +
+            '</div>';
+          }).join("");
+      }
+    }
+
+    if (sum.items.length === 0) {
+      const rangeLabel = ($("laborRangeMode") && $("laborRangeMode").value === "day") ? ("ngày " + formatViDate(laborSelectedDate)) : "bộ lọc hiện tại";
+      listBox.innerHTML =
+        '<div class="empty-panel-state">' +
+          '<strong>Chưa có bản ghi công nhật nào cho ' + escapeHtml(rangeLabel) + '</strong>' +
+          '<span>Bấm <b>➕ Chấm công nhật</b> để nhập số công nhân, giờ làm và khối lượng hoàn thành trong ngày — hệ thống sẽ tự tính năng suất (KL/công), % hiệu suất so với định mức và đơn giá nhân công thực tế.</span>' +
+        '</div>';
+      return;
+    }
+
+    listBox.innerHTML = sum.items.map((l) => {
+      const m = calcLaborMetrics(l);
+      const effBadgeText = m.efficiencyPct !== null ? (Math.round(m.efficiencyPct) + "% · " + m.grade) : m.grade;
+      const linkedTask = l.taskId ? (state.progressTasks || []).find((x) => x.id === l.taskId) : null;
+      return '<div class="labor-card" style="border-left-color:' + m.borderColor + ';">' +
+        '<div class="labor-card-top">' +
+          '<div class="labor-card-title">' +
+            escapeHtml(l.workName) +
+            (linkedTask ? '<span class="doc-badge is-cloud">📊 ' + escapeHtml(linkedTask.name) + '</span>' : "") +
+          '</div>' +
+          '<span class="status-pill ' + m.gradeClass + '">' + escapeHtml(effBadgeText) + '</span>' +
+        '</div>' +
+        '<div class="labor-meta-row">' +
+          '<span>📅 ' + formatViDate(l.date) + '</span>' +
+          '<span>👷 <strong>' + escapeHtml(l.team || "Chưa rõ tổ đội") + '</strong></span>' +
+          '<span>👥 ' + formatNum(m.workers, 1) + ' thợ × ' + formatNum(m.hoursPerWorker, 1) + 'h = <strong>' + formatNum(m.manDays, 2) + ' công</strong></span>' +
+        '</div>' +
+        '<div class="labor-metrics-grid">' +
+          '<div class="labor-metric-cell"><span>KL hoàn thành</span><strong>' + formatNum(m.qtyDone, 2) + ' ' + escapeHtml(l.unit) + '</strong></div>' +
+          '<div class="labor-metric-cell"><span>Năng suất thực tế</span><strong style="color:#38bdf8;">' + formatNum(m.actualProd, 2) + ' ' + escapeHtml(l.unit) + '/công</strong></div>' +
+          '<div class="labor-metric-cell"><span>Định mức chuẩn</span><strong>' + (m.norm > 0 ? (formatNum(m.norm, 2) + " " + escapeHtml(l.unit) + "/công") : "Chưa đặt") + '</strong></div>' +
+          '<div class="labor-metric-cell"><span>Chi phí ngày công</span><strong>' + formatVnd(m.totalCost) + '</strong></div>' +
+          '<div class="labor-metric-cell"><span>Đơn giá NC thực tế</span><strong style="color:#fbbf24;">' + (m.qtyDone > 0 && m.totalCost > 0 ? (formatVnd(m.unitLaborCost) + "/" + escapeHtml(l.unit)) : "—") + '</strong></div>' +
+        '</div>' +
+        (l.note ? '<div style="font-size:11.5px;color:#94a3b8;">📝 ' + escapeHtml(l.note) + '</div>' : "") +
+        '<div class="labor-card-actions">' +
+          '<button type="button" data-labor-dup="' + escapeHtml(l.id) + '" title="Nhân bản sang ngày đang chọn">📄 Nhân bản</button>' +
+          '<button type="button" data-labor-edit="' + escapeHtml(l.id) + '">✏️ Sửa</button>' +
+          '<button type="button" class="btn-danger" data-labor-del="' + escapeHtml(l.id) + '">🗑️</button>' +
+        '</div>' +
+      '</div>';
+    }).join("");
+
+    listBox.querySelectorAll("[data-labor-dup]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const src = state.laborLogs.find((x) => x.id === btn.dataset.laborDup);
+        if (!src) return;
+        openLaborModal(null, {
+          date: laborSelectedDate || todayIsoDate(),
+          team: src.team,
+          taskId: src.taskId,
+          workName: src.workName,
+          workers: src.workers,
+          hoursPerWorker: src.hoursPerWorker,
+          wagePerDay: src.wagePerDay,
+          unit: src.unit,
+          normPerManDay: src.normPerManDay
+        });
+      });
+    });
+
+    listBox.querySelectorAll("[data-labor-edit]").forEach((btn) => {
+      btn.addEventListener("click", () => openLaborModal(btn.dataset.laborEdit));
+    });
+
+    listBox.querySelectorAll("[data-labor-del]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (!window.confirm("Xóa bản ghi công nhật này?")) return;
+        state.laborLogs = state.laborLogs.filter((x) => x.id !== btn.dataset.laborDel);
+        markDirty(true);
+        renderLaborView();
+      });
+    });
+  }
+
+  function updateLaborLivePreview() {
+    const box = $("laborLivePreview");
+    if (!box) return;
+    const m = calcLaborMetrics({
+      workers: parseFloat($("laborWorkersInput").value) || 0,
+      hoursPerWorker: parseFloat($("laborHoursInput").value) || 8,
+      wagePerDay: parseFloat($("laborWageInput").value) || 0,
+      qtyDone: parseFloat($("laborQtyDoneInput").value) || 0,
+      normPerManDay: parseFloat($("laborNormInput").value) || 0
+    });
+    const unit = $("laborUnitInput").value || "m²";
+    const effColor = m.efficiencyPct === null ? "#94a3b8" : m.borderColor;
+    box.innerHTML =
+      '<div>Tổng công quy đổi: <strong style="color:#38bdf8;">' + formatNum(m.manDays, 2) + ' công</strong> (' + formatNum(m.totalHours, 1) + 'h)</div>' +
+      '<div>Năng suất thực tế: <strong>' + formatNum(m.actualProd, 2) + ' ' + escapeHtml(unit) + '/công</strong></div>' +
+      '<div>Hiệu suất định mức: <strong style="color:' + effColor + ';">' + (m.efficiencyPct !== null ? (Math.round(m.efficiencyPct) + "% (" + m.grade + ")") : "Chưa đặt định mức") + '</strong></div>' +
+      '<div>Đơn giá NC thực tế: <strong style="color:#fbbf24;">' + (m.qtyDone > 0 && m.totalCost > 0 ? (formatVnd(m.unitLaborCost) + "/" + escapeHtml(unit)) : formatVnd(m.totalCost)) + '</strong></div>';
+  }
+
+  function openLaborModal(editId, prefill) {
+    const taskSel = $("laborTaskLinkSelect");
+    if (taskSel) {
+      taskSel.innerHTML = '<option value="">-- Không liên kết hạng mục tiến độ --</option>' +
+        (state.progressTasks || []).map((t) =>
+          '<option value="' + escapeHtml(t.id) + '">' + escapeHtml(t.name) + ' (' + (t.progress || 0) + '% · ' + escapeHtml(t.unit || "m²") + ')</option>'
+        ).join("");
+    }
+    const existing = editId ? (state.laborLogs || []).find((x) => x.id === editId) : null;
+    const pf = prefill || {};
+    $("modalLaborTitle").textContent = existing ? "✏️ Sửa phiếu công nhật" : "👷 Chấm công nhật & Đánh giá hiệu suất";
+    $("laborEditId").value = existing ? existing.id : "";
+    $("laborItemDateInput").value = existing ? existing.date : (pf.date || laborSelectedDate || todayIsoDate());
+    $("laborTeamInput").value = existing ? existing.team : (pf.team || "");
+    $("laborTaskLinkSelect").value = existing ? (existing.taskId || "") : (pf.taskId || "");
+    $("laborWorkNameInput").value = existing ? existing.workName : (pf.workName || "");
+    $("laborNormPreset").value = "";
+    $("laborWorkersInput").value = existing ? existing.workers : (pf.workers || 4);
+    $("laborHoursInput").value = existing ? existing.hoursPerWorker : (pf.hoursPerWorker || 8);
+    $("laborWageInput").value = existing ? existing.wagePerDay : (pf.wagePerDay !== undefined ? pf.wagePerDay : 550000);
+    $("laborQtyDoneInput").value = existing ? existing.qtyDone : "";
+    $("laborUnitInput").value = existing ? (existing.unit || "m²") : (pf.unit || "m²");
+    $("laborNormInput").value = existing && existing.normPerManDay ? existing.normPerManDay : (pf.normPerManDay || "");
+    $("laborNoteInput").value = existing ? (existing.note || "") : "";
+    const syncRow = $("laborSyncTaskRow");
+    if (syncRow) syncRow.style.display = existing ? "none" : "flex";
+    if ($("chkLaborSyncTask")) $("chkLaborSyncTask").checked = !existing && !!$("laborTaskLinkSelect").value;
+    updateLaborLivePreview();
+    openModal("modalLaborItem");
+  }
+
+  function saveLaborModal() {
+    const workName = ($("laborWorkNameInput").value || "").trim();
+    const team = ($("laborTeamInput").value || "").trim();
+    if (!workName) { showToast("Vui lòng nhập công việc hoàn thành"); return; }
+    if (!team) { showToast("Vui lòng nhập tên tổ đội / nhóm thợ"); return; }
+    if (!Array.isArray(state.laborLogs)) state.laborLogs = [];
+    const editId = ($("laborEditId").value || "").trim();
+    const payload = {
+      id: editId || ("lb_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6)),
+      date: $("laborItemDateInput").value || todayIsoDate(),
+      team,
+      taskId: $("laborTaskLinkSelect").value || "",
+      workName,
+      workers: Math.max(0.5, parseFloat($("laborWorkersInput").value) || 1),
+      hoursPerWorker: Math.max(0.5, Math.min(24, parseFloat($("laborHoursInput").value) || 8)),
+      wagePerDay: Math.max(0, parseFloat($("laborWageInput").value) || 0),
+      qtyDone: Math.max(0, parseFloat($("laborQtyDoneInput").value) || 0),
+      unit: $("laborUnitInput").value || "m²",
+      normPerManDay: Math.max(0, parseFloat($("laborNormInput").value) || 0),
+      note: ($("laborNoteInput").value || "").trim(),
+      updatedAt: Date.now()
+    };
+    const idx = state.laborLogs.findIndex((x) => x.id === payload.id);
+    if (idx >= 0) {
+      state.laborLogs[idx] = payload;
+    } else {
+      state.laborLogs.unshift(payload);
+      if (payload.taskId && payload.qtyDone > 0 && $("chkLaborSyncTask") && $("chkLaborSyncTask").checked) {
+        const t = (state.progressTasks || []).find((x) => x.id === payload.taskId);
+        if (t) {
+          t.doneQty = Number(((Number(t.doneQty) || 0) + payload.qtyDone).toFixed(2));
+          if (t.planQty > 0) {
+            t.progress = Math.min(100, Math.round((t.doneQty / t.planQty) * 100));
+          }
+          if (t.progress >= 100) t.status = "Đã hoàn thành";
+          else if (t.status === "Đang chờ") t.status = "Đang làm";
+          t.updatedAt = Date.now();
+          syncTaskBackToLayer(t);
+        }
+      }
+    }
+    laborSelectedDate = payload.date;
+    markDirty(true);
+    closeModal("modalLaborItem");
+    renderLaborView();
+    showToast(idx >= 0 ? "Đã cập nhật phiếu công nhật" : "Đã lưu công nhật & chấm hiệu suất");
+  }
+
+  function buildLaborZaloSummary() {
+    const range = ($("laborRangeMode") && $("laborRangeMode").value) || "day";
+    const refDate = laborSelectedDate || todayIsoDate();
+    const sum = getLaborSummary();
+    const scopeLabel = range === "day" ? ("NGÀY " + formatViDate(refDate)) : (range === "7d" ? ("7 NGÀY ĐẾN " + formatViDate(refDate)) : "TOÀN DỰ ÁN");
+    const lines = [
+      "👷 BÁO CÁO CÔNG NHẬT & HIỆU SUẤT — " + scopeLabel,
+      state.pdfName ? ("📄 Bản vẽ: " + state.pdfName) : "📄 Dự án Horizon",
+      "👥 Tổng công: " + formatNum(sum.totalManDays, 2) + " công (" + formatNum(sum.totalWorkers, 1) + " lượt thợ) | 💰 " + formatVnd(sum.totalCost),
+      "⚡ Hiệu suất TB: " + (sum.avgEff !== null ? (Math.round(sum.avgEff) + "% định mức (Đạt: " + sum.goodCount + " | Chưa đạt: " + sum.lowCount + ")") : "Chưa đặt định mức"),
+      "--------------------------------"
+    ];
+    for (const l of sum.items) {
+      const m = calcLaborMetrics(l);
+      const effTxt = m.efficiencyPct !== null ? (" → " + Math.round(m.efficiencyPct) + "% (" + m.grade + ")") : "";
+      const costTxt = (m.qtyDone > 0 && m.totalCost > 0) ? (" | ĐG: " + formatVnd(m.unitLaborCost) + "/" + l.unit) : "";
+      lines.push("● [" + l.team + "] " + l.workName + " (" + formatViDate(l.date) + ")");
+      lines.push("  • " + formatNum(m.workers, 1) + " thợ × " + formatNum(m.hoursPerWorker, 1) + "h = " + formatNum(m.manDays, 2) + " công | KL: " + formatNum(m.qtyDone, 2) + " " + l.unit);
+      lines.push("  • Năng suất: " + formatNum(m.actualProd, 2) + " " + l.unit + "/công" + (m.norm > 0 ? (" (ĐM: " + formatNum(m.norm, 2) + ")") : "") + effTxt + costTxt);
+      if (l.note) lines.push("  • Ghi chú: " + l.note);
+    }
+    return lines.join("\n");
+  }
+
+  function exportLaborCsv() {
+    const items = getFilteredLaborLogs();
+    const header = ["Ngày", "Tổ đội", "Công việc", "Số CN", "Giờ/CN", "Tổng công (8h)", "KL hoàn thành", "Đơn vị", "Năng suất (KL/công)", "Định mức (/công)", "Hiệu suất (%)", "Đánh giá", "Chi phí công nhật (đ)", "Đơn giá NC thực tế (đ/ĐV)", "Ghi chú"];
+    const rows = items.map((l) => {
+      const m = calcLaborMetrics(l);
+      return [
+        l.date, l.team, l.workName, m.workers, m.hoursPerWorker, Number(m.manDays.toFixed(2)),
+        m.qtyDone, l.unit, Number(m.actualProd.toFixed(2)), m.norm || "",
+        m.efficiencyPct !== null ? Math.round(m.efficiencyPct) : "", m.grade,
+        Math.round(m.totalCost), m.qtyDone > 0 ? Math.round(m.unitLaborCost) : "", l.note || ""
+      ];
+    });
+    const csv = [header].concat(rows).map((r) => r.map(csvEscape).join(",")).join("\r\n");
+    downloadCsvText(csv, "horizon_cong_nhat_" + (laborSelectedDate || todayIsoDate()) + ".csv");
   }
 
   // =========================================================================
@@ -4846,6 +5735,8 @@
     renderLegend();
     updateSelectionBar();
     updateUndoRedoBtns();
+    if (currentTab === "progress") renderProgressView();
+    if (currentTab === "labor") renderLaborView();
   }
 
   function bindUi() {
@@ -4870,6 +5761,96 @@
     // Top bar
     $("btnTabDraw").addEventListener("click", () => switchTab("draw"));
     $("btnTabSplit").addEventListener("click", () => switchTab("split"));
+    if ($("btnTabProgress")) $("btnTabProgress").addEventListener("click", () => switchTab("progress"));
+    if ($("btnTabLabor")) $("btnTabLabor").addEventListener("click", () => switchTab("labor"));
+
+    // Progress Tab controls
+    if ($("btnProgAdd")) $("btnProgAdd").addEventListener("click", () => openProgressModal(null));
+    if ($("btnProgSyncLayers")) $("btnProgSyncLayers").addEventListener("click", () => syncLayersToProgressTasks(false));
+    if ($("btnProgCopyZalo")) $("btnProgCopyZalo").addEventListener("click", async () => {
+      const txt = buildProgressZaloSummary();
+      try { await navigator.clipboard.writeText(txt); showToast("Đã copy báo cáo tiến độ Zalo!"); }
+      catch (_) { showToast("Không copy tự động được — hãy kiểm tra quyền clipboard"); }
+    });
+    if ($("btnProgExportCsv")) $("btnProgExportCsv").addEventListener("click", exportProgressCsv);
+    if ($("progSearchInput")) $("progSearchInput").addEventListener("input", renderProgressView);
+    if ($("progStatusFilter")) $("progStatusFilter").addEventListener("change", renderProgressView);
+    if ($("progSortSelect")) $("progSortSelect").addEventListener("change", renderProgressView);
+    if ($("progPctInput")) $("progPctInput").addEventListener("input", () => {
+      $("progPctVal").textContent = $("progPctInput").value + "%";
+      const plan = parseFloat($("progPlanQtyInput").value) || 0;
+      if (plan > 0) $("progDoneQtyInput").value = Number(((plan * (parseInt($("progPctInput").value, 10) || 0)) / 100).toFixed(2));
+    });
+    if ($("progLayerSelect")) $("progLayerSelect").addEventListener("change", () => {
+      const lid = $("progLayerSelect").value;
+      if (!lid) return;
+      const l = getLayer(lid);
+      if (!l) return;
+      const st = layerStats(lid);
+      if (!$("progNameInput").value.trim()) $("progNameInput").value = (l.note && l.note.itemName) || ("Phân khu lớp " + l.name);
+      if (!$("progTeamInput").value.trim() && l.note && l.note.team) $("progTeamInput").value = l.note.team;
+      if (st.totalM2 > 0) {
+        $("progPlanQtyInput").value = Number(st.totalM2.toFixed(2));
+        $("progUnitInput").value = "m²";
+      }
+    });
+    if ($("btnProgSaveItem")) $("btnProgSaveItem").addEventListener("click", saveProgressModal);
+
+    // Daily Labor Tab controls
+    laborSelectedDate = todayIsoDate();
+    if ($("laborDateInput")) {
+      $("laborDateInput").value = laborSelectedDate;
+      $("laborDateInput").addEventListener("change", () => {
+        laborSelectedDate = $("laborDateInput").value || todayIsoDate();
+        renderLaborView();
+      });
+    }
+    if ($("btnLaborPrevDay")) $("btnLaborPrevDay").addEventListener("click", () => {
+      laborSelectedDate = shiftIsoDate(laborSelectedDate || todayIsoDate(), -1);
+      renderLaborView();
+    });
+    if ($("btnLaborNextDay")) $("btnLaborNextDay").addEventListener("click", () => {
+      laborSelectedDate = shiftIsoDate(laborSelectedDate || todayIsoDate(), 1);
+      renderLaborView();
+    });
+    if ($("btnLaborToday")) $("btnLaborToday").addEventListener("click", () => {
+      laborSelectedDate = todayIsoDate();
+      renderLaborView();
+    });
+    if ($("laborRangeMode")) $("laborRangeMode").addEventListener("change", renderLaborView);
+    if ($("laborTeamFilter")) $("laborTeamFilter").addEventListener("change", renderLaborView);
+    if ($("btnLaborAdd")) $("btnLaborAdd").addEventListener("click", () => openLaborModal(null));
+    if ($("btnLaborCopyZalo")) $("btnLaborCopyZalo").addEventListener("click", async () => {
+      const txt = buildLaborZaloSummary();
+      try { await navigator.clipboard.writeText(txt); showToast("Đã copy báo cáo công nhật Zalo!"); }
+      catch (_) { showToast("Không copy tự động được — hãy kiểm tra quyền clipboard"); }
+    });
+    if ($("btnLaborExportCsv")) $("btnLaborExportCsv").addEventListener("click", exportLaborCsv);
+    if ($("laborTaskLinkSelect")) $("laborTaskLinkSelect").addEventListener("change", () => {
+      const tid = $("laborTaskLinkSelect").value;
+      const t = (state.progressTasks || []).find((x) => x.id === tid);
+      if (t) {
+        if (!$("laborWorkNameInput").value.trim()) $("laborWorkNameInput").value = t.name;
+        if (!$("laborTeamInput").value.trim() && t.team) $("laborTeamInput").value = t.team;
+        if (t.unit) $("laborUnitInput").value = t.unit;
+        if ($("chkLaborSyncTask")) $("chkLaborSyncTask").checked = true;
+        updateLaborLivePreview();
+      }
+    });
+    if ($("laborNormPreset")) $("laborNormPreset").addEventListener("change", () => {
+      const raw = $("laborNormPreset").value;
+      if (!raw) return;
+      const parts = raw.split("|");
+      if (parts.length >= 3) {
+        $("laborNormInput").value = parts[1];
+        $("laborUnitInput").value = parts[2];
+        updateLaborLivePreview();
+      }
+    });
+    ["laborWorkersInput", "laborHoursInput", "laborWageInput", "laborQtyDoneInput", "laborUnitInput", "laborNormInput"].forEach((id) => {
+      if ($(id)) $(id).addEventListener("input", updateLaborLivePreview);
+    });
+    if ($("btnLaborSaveItem")) $("btnLaborSaveItem").addEventListener("click", saveLaborModal);
     $("btnUndo").addEventListener("click", doUndo);
     $("btnRedo").addEventListener("click", doRedo);
     $("btnDeleteMenu").addEventListener("click", () => openModal("modalDelete"));
@@ -5457,7 +6438,7 @@
 
   // Expose safe read/debug API for automated QA agents
   window.__HORIZON_DEBUG__ = {
-    version: "2.0.10",
+    version: "2.0.11",
     getState: () => JSON.parse(JSON.stringify(state)),
     getMetrics: () => ({
       pdfKey: state.pdfKey,
@@ -5466,8 +6447,11 @@
       inkCount: state.inks.length,
       pinCount: state.pins.length,
       layerCount: state.layers.length,
+      progressTaskCount: (state.progressTasks || []).length,
+      laborLogCount: (state.laborLogs || []).length,
       mmPerWorldPx: state.mmPerWorldPx,
       hasPdf: !!pdfPage,
+      currentTab,
       currentTool,
       lassoMode: state.lassoMode,
       draftCount: draftPoints.length,
@@ -5481,6 +6465,13 @@
     computePdfKey,
     switchToSavedPdf,
     deleteSavedPdf,
+    switchTab,
+    syncLayersToProgressTasks,
+    getProgressSummary,
+    getLaborSummary,
+    calcLaborMetrics,
+    buildProgressZaloSummary,
+    buildLaborZaloSummary,
     setTool,
     setLassoMode,
     zoomFit,

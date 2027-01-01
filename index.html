@@ -7,7 +7,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#0f172a">
 <title>Horizon PDF Vector — Đa Lớp &amp; S Pen</title>
-<link rel="stylesheet" href="./styles.css?v=2.0.10">
+<link rel="stylesheet" href="./styles.css?v=2.0.11">
 </head>
 <body>
 
@@ -22,6 +22,8 @@
 
     <button id="btnTabDraw" class="btn-primary" type="button">✏️ Vẽ</button>
     <button id="btnTabSplit" type="button">📑 Tách</button>
+    <button id="btnTabProgress" type="button" title="Theo dõi tiến độ thi công (Đang làm / Đã hoàn thành / Đang chờ)">📊 Tiến độ</button>
+    <button id="btnTabLabor" type="button" title="Quản lý công nhật &amp; đánh giá hiệu suất công nhân theo khối lượng">👷 Công nhật</button>
 
     <div class="top-divider"></div>
 
@@ -199,6 +201,73 @@
       </div>
       <div class="split-grid" id="splitGrid"></div>
     </section>
+
+    <!-- ===== Construction Progress Tracking Tab ===== -->
+    <section id="viewProgress" class="tab-view" aria-label="Theo dõi tiến độ thi công">
+      <div class="panel-toolbar">
+        <div class="panel-toolbar-group">
+          <button id="btnProgAdd" class="btn-primary" type="button">➕ Thêm hạng mục</button>
+          <button id="btnProgSyncLayers" type="button" title="Đồng bộ tự động các lớp màu &amp; diện tích m² từ bản vẽ">🔄 Đồng bộ từ bản vẽ</button>
+          <button id="btnProgCopyZalo" type="button">📋 Copy Zalo tiến độ</button>
+          <button id="btnProgExportCsv" type="button">⬇️ Xuất CSV</button>
+        </div>
+        <div class="panel-toolbar-group">
+          <input type="text" id="progSearchInput" placeholder="Tìm hạng mục, khu vực, tổ đội..." style="width:190px;">
+          <select id="progStatusFilter" aria-label="Lọc theo trạng thái">
+            <option value="all">Tất cả trạng thái</option>
+            <option value="Đang làm">🔨 Đang làm</option>
+            <option value="Đang chờ">⏳ Đang chờ</option>
+            <option value="Chờ nghiệm thu">🔍 Chờ nghiệm thu</option>
+            <option value="Đã hoàn thành">✅ Đã hoàn thành</option>
+            <option value="Tạm dừng">⏸️ Tạm dừng</option>
+          </select>
+          <select id="progSortSelect" aria-label="Sắp xếp">
+            <option value="status">Sắp theo trạng thái</option>
+            <option value="due">Hạn hoàn thành gần nhất</option>
+            <option value="progress_asc">Tiến độ thấp → cao</option>
+            <option value="progress_desc">Tiến độ cao → thấp</option>
+            <option value="updated">Mới cập nhật nhất</option>
+          </select>
+        </div>
+      </div>
+      <div class="panel-scroll">
+        <div class="kpi-strip" id="progKpiStrip"></div>
+        <div class="prog-overall-bar" id="progOverallWrap"></div>
+        <div class="prog-list" id="progList"></div>
+      </div>
+    </section>
+
+    <!-- ===== Daily Labor Management & Efficiency Tab ===== -->
+    <section id="viewLabor" class="tab-view" aria-label="Quản lý công nhật và hiệu suất công nhân">
+      <div class="panel-toolbar">
+        <div class="panel-toolbar-group">
+          <button id="btnLaborAdd" class="btn-primary" type="button">➕ Chấm công nhật</button>
+          <div class="date-nav-group">
+            <button id="btnLaborPrevDay" class="btn-icon" type="button" title="Ngày hôm trước">◀</button>
+            <input type="date" id="laborDateInput" aria-label="Chọn ngày công nhật">
+            <button id="btnLaborNextDay" class="btn-icon" type="button" title="Ngày hôm sau">▶</button>
+            <button id="btnLaborToday" type="button" title="Về hôm nay">Hôm nay</button>
+          </div>
+          <select id="laborRangeMode" aria-label="Phạm vi thời gian">
+            <option value="day">Theo ngày chọn</option>
+            <option value="7d">7 ngày gần nhất</option>
+            <option value="all">Tất cả ngày</option>
+          </select>
+          <select id="laborTeamFilter" aria-label="Lọc theo tổ đội">
+            <option value="all">Tất cả tổ đội</option>
+          </select>
+        </div>
+        <div class="panel-toolbar-group">
+          <button id="btnLaborCopyZalo" type="button">📋 Copy Zalo công nhật</button>
+          <button id="btnLaborExportCsv" type="button">⬇️ Xuất CSV</button>
+        </div>
+      </div>
+      <div class="panel-scroll">
+        <div class="kpi-strip" id="laborKpiStrip"></div>
+        <div class="labor-eff-card" id="laborTeamBench"></div>
+        <div class="labor-list" id="laborList"></div>
+      </div>
+    </section>
   </main>
 
   <!-- ===== 2-Tier Bottom Toolbar ===== -->
@@ -285,7 +354,7 @@
 <div id="modalSave" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="modalSaveTitle">
   <div class="modal-card">
     <div class="modal-head">
-      <h3 id="modalSaveTitle">💾 Lưu &amp; Mở lại dự án (3 tầng) <small style="color:#38bdf8;font-weight:500;font-size:11px;">v2.0.10</small></h3>
+      <h3 id="modalSaveTitle">💾 Lưu &amp; Mở lại dự án (3 tầng) <small style="color:#38bdf8;font-weight:500;font-size:11px;">v2.0.11</small></h3>
       <button class="modal-close" data-close="modalSave" type="button">✕</button>
     </div>
     <div class="modal-body">
@@ -640,6 +709,193 @@
   </div>
 </div>
 
+<!-- Progress Item Add/Edit Modal -->
+<div id="modalProgressItem" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="modalProgTitle">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3 id="modalProgTitle">📊 Thêm hạng mục tiến độ thi công</h3>
+      <button class="modal-close" data-close="modalProgressItem" type="button">✕</button>
+    </div>
+    <div class="modal-body">
+      <input type="hidden" id="progEditId" value="">
+      <div class="form-row">
+        <label for="progNameInput">Tên hạng mục / công việc *</label>
+        <input type="text" id="progNameInput" placeholder="VD: Đổ bê tông lót đáy bể H2, Lắp cốp pha vách W-250A...">
+      </div>
+      <div class="form-grid-2">
+        <div class="form-row">
+          <label for="progZoneInput">Khu vực / Trục / Cao độ</label>
+          <input type="text" id="progZoneInput" placeholder="VD: Khối H2 · Trục X1-X5 · -4.5m">
+        </div>
+        <div class="form-row">
+          <label for="progTeamInput">Tổ đội / Nhà thầu phụ trách</label>
+          <input type="text" id="progTeamInput" placeholder="VD: Tổ cốp pha anh Hùng">
+        </div>
+      </div>
+      <div class="form-grid-2">
+        <div class="form-row">
+          <label for="progLayerSelect">Liên kết lớp màu bản vẽ (tùy chọn)</label>
+          <select id="progLayerSelect"></select>
+        </div>
+        <div class="form-row">
+          <label for="progStatusInput">Trạng thái thi công</label>
+          <select id="progStatusInput">
+            <option value="Đang chờ">⏳ Đang chờ</option>
+            <option value="Đang làm">🔨 Đang làm</option>
+            <option value="Chờ nghiệm thu">🔍 Chờ nghiệm thu</option>
+            <option value="Đã hoàn thành">✅ Đã hoàn thành</option>
+            <option value="Tạm dừng">⏸️ Tạm dừng</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-grid-3">
+        <div class="form-row">
+          <label for="progPlanQtyInput">KL kế hoạch</label>
+          <input type="number" id="progPlanQtyInput" step="0.01" min="0" placeholder="0">
+        </div>
+        <div class="form-row">
+          <label for="progDoneQtyInput">KL đã làm</label>
+          <input type="number" id="progDoneQtyInput" step="0.01" min="0" placeholder="0">
+        </div>
+        <div class="form-row">
+          <label for="progUnitInput">Đơn vị</label>
+          <select id="progUnitInput">
+            <option value="m²">m²</option>
+            <option value="m³">m³</option>
+            <option value="md">md</option>
+            <option value="tấn">tấn</option>
+            <option value="kg">kg</option>
+            <option value="cấu kiện">cấu kiện</option>
+            <option value="bộ">bộ</option>
+            <option value="điểm">điểm</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-row">
+        <label for="progPctInput">Tiến độ hoàn thành: <strong id="progPctVal">0%</strong></label>
+        <input type="range" id="progPctInput" min="0" max="100" step="5" value="0" style="padding:0;">
+      </div>
+      <div class="form-grid-2">
+        <div class="form-row">
+          <label for="progStartInput">Ngày bắt đầu</label>
+          <input type="date" id="progStartInput">
+        </div>
+        <div class="form-row">
+          <label for="progDueInput">Hạn hoàn thành</label>
+          <input type="date" id="progDueInput">
+        </div>
+      </div>
+      <div class="form-row">
+        <label for="progNoteInput">Ghi chú vướng mắc / hiện trường</label>
+        <textarea id="progNoteInput" rows="2" placeholder="VD: Đang chờ bơm nước hố móng, thiếu thép D16..."></textarea>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" data-close="modalProgressItem">Hủy</button>
+      <button id="btnProgSaveItem" class="btn-primary" type="button">💾 Lưu hạng mục</button>
+    </div>
+  </div>
+</div>
+
+<!-- Daily Labor Log Add/Edit Modal -->
+<div id="modalLaborItem" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="modalLaborTitle">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3 id="modalLaborTitle">👷 Chấm công nhật &amp; Đánh giá hiệu suất</h3>
+      <button class="modal-close" data-close="modalLaborItem" type="button">✕</button>
+    </div>
+    <div class="modal-body">
+      <input type="hidden" id="laborEditId" value="">
+      <div class="form-grid-2">
+        <div class="form-row">
+          <label for="laborItemDateInput">Ngày làm việc *</label>
+          <input type="date" id="laborItemDateInput">
+        </div>
+        <div class="form-row">
+          <label for="laborTeamInput">Tổ đội / Nhóm thợ *</label>
+          <input type="text" id="laborTeamInput" placeholder="VD: Tổ cốp pha anh Hùng">
+        </div>
+      </div>
+      <div class="form-row">
+        <label for="laborTaskLinkSelect">Liên kết hạng mục tiến độ (tùy chọn)</label>
+        <select id="laborTaskLinkSelect"></select>
+      </div>
+      <div class="form-row">
+        <label for="laborWorkNameInput">Công việc hoàn thành trong ngày *</label>
+        <input type="text" id="laborWorkNameInput" placeholder="VD: Lắp dựng cốp pha vách W-250A, Vá lỗ ty bể H2...">
+      </div>
+      <div class="form-row">
+        <label for="laborNormPreset">Chọn nhanh định mức tham khảo (mục tiêu / 1 công 8h)</label>
+        <select id="laborNormPreset">
+          <option value="">-- Tự nhập định mức bên dưới --</option>
+          <option value="formwork_install|10|m²">Lắp dựng cốp pha vách/sàn (10 m²/công)</option>
+          <option value="formwork_strip|22|m²">Tháo dỡ &amp; vệ sinh cốp pha (22 m²/công)</option>
+          <option value="rebar|180|kg">Gia công &amp; lắp dựng cốt thép (180 kg/công)</option>
+          <option value="concrete|4.5|m³">Đổ &amp; đầm bê tông thủ công/bơm (4.5 m³/công)</option>
+          <option value="brick|6|m²">Xây tường gạch (6 m²/công)</option>
+          <option value="plaster|12|m²">Trát tường hoàn thiện (12 m²/công)</option>
+          <option value="excavate|3.5|m³">Đào sửa hố móng thủ công (3.5 m³/công)</option>
+          <option value="tie_patch|35|điểm">Vá lỗ ty chống thấm bể (35 điểm/công)</option>
+          <option value="waterproof|25|m²">Quét chống thấm bề mặt (25 m²/công)</option>
+        </select>
+      </div>
+      <div class="form-grid-3">
+        <div class="form-row">
+          <label for="laborWorkersInput">Số công nhân *</label>
+          <input type="number" id="laborWorkersInput" step="1" min="0.5" value="4">
+        </div>
+        <div class="form-row">
+          <label for="laborHoursInput">Giờ / người (8h=1 công)</label>
+          <input type="number" id="laborHoursInput" step="0.5" min="0.5" max="24" value="8">
+        </div>
+        <div class="form-row">
+          <label for="laborWageInput">Đơn giá (đ/công)</label>
+          <input type="number" id="laborWageInput" step="10000" min="0" value="550000">
+        </div>
+      </div>
+      <div class="form-grid-3">
+        <div class="form-row">
+          <label for="laborQtyDoneInput">KL hoàn thành hôm đó *</label>
+          <input type="number" id="laborQtyDoneInput" step="0.01" min="0" placeholder="VD: 45">
+        </div>
+        <div class="form-row">
+          <label for="laborUnitInput">Đơn vị KL</label>
+          <select id="laborUnitInput">
+            <option value="m²">m²</option>
+            <option value="m³">m³</option>
+            <option value="md">md</option>
+            <option value="kg">kg</option>
+            <option value="tấn">tấn</option>
+            <option value="cấu kiện">cấu kiện</option>
+            <option value="điểm">điểm</option>
+            <option value="bộ">bộ</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <label for="laborNormInput">Định mức chuẩn (/công)</label>
+          <input type="number" id="laborNormInput" step="0.1" min="0" placeholder="VD: 10">
+        </div>
+      </div>
+      <div class="labor-live-preview" id="laborLivePreview"></div>
+      <div class="toggle-row" id="laborSyncTaskRow" style="padding:7px 10px;">
+        <div class="t-text">
+          <strong>Cộng dồn khối lượng vào hạng mục Tiến độ</strong>
+          <small>Tự cộng KL hôm nay vào mục đã liên kết ở tab Tiến độ</small>
+        </div>
+        <input type="checkbox" id="chkLaborSyncTask" checked>
+      </div>
+      <div class="form-row">
+        <label for="laborNoteInput">Ghi chú hiện trường (nguyên nhân vượt/chậm định mức)</label>
+        <textarea id="laborNoteInput" rows="2" placeholder="VD: Chờ cẩu tháp 1.5h buổi sáng, mưa lúc 15h..."></textarea>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" data-close="modalLaborItem">Hủy</button>
+      <button id="btnLaborSaveItem" class="btn-primary" type="button">💾 Lưu công nhật</button>
+    </div>
+  </div>
+</div>
+
 <!-- Print Sheet Container (hidden on screen, shown only when printing Draw view) -->
 <div id="printSheet" aria-hidden="true">
   <img id="printSheetImg" alt="Bản in mặt bằng">
@@ -651,6 +907,6 @@
 <!-- Toast Notification -->
 <div id="toast" role="status" aria-live="polite"></div>
 
-<script src="./app.js?v=2.0.10"></script>
+<script src="./app.js?v=2.0.11"></script>
 </body>
 </html>
