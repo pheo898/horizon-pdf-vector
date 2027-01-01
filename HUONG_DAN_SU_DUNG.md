@@ -1,4 +1,4 @@
-# HƯỚNG DẪN SỬ DỤNG HORIZON PDF VECTOR — ĐA LỚP & S PEN (v2.0.20)
+# HƯỚNG DẪN SỬ DỤNG HORIZON PDF VECTOR — ĐA LỚP & S PEN (v2.0.21)
 
 Tài liệu hướng dẫn thao tác nhanh cho Ban chỉ huy công trường, Kỹ thuật thi công, QA/QC, Hành chính – Nhân sự, QS/Kế toán và Ban QLDA/Tổng thầu.
 
@@ -47,7 +47,7 @@ Bấm nút vai trò ở góc trên cùng bên phải (mặc định **👑 Chỉ
    - Đối chiếu song song `[Ảnh cắt] ↔ [Ảnh danh bạ]` để chọn tên, hoặc bấm **➕ Lưu người này vào Danh bạ** nếu là công nhân mới.
    - Bấm **✅ Áp vào bảng chấm công ngày** (tự động tính giờ thường + giờ tăng ca OT).
 3. Kiểm tra bảng chấm công trực quan trong ngày, dùng nút chấm nhanh (`✓ 8h`, `½ 4h`, `🌙 +2h`, `✕`), cuối ngày bấm **🔓 Chốt khóa ngày** để khóa chỉnh sửa.
-4. Bấm **🔄 Đẩy sang phiếu năng suất** để nhập khối lượng hoàn thành trong ngày, phân loại rõ **🏗️ Công sản lượng chính** vs **🔧 Công phát sinh / Sửa lỗi** và chấm điểm hiệu suất theo định mức **TT 12/2021/TT-BXD**.
+4. Bấm **🔄 Đẩy sang phiếu năng suất** để nhập khối lượng hoàn thành trong ngày, phân loại rõ **🏗️ Công sản lượng chính** vs **🔧 Công phát sinh / Sửa lỗi** và chấm điểm hiệu suất theo định mức **TT 38/2026/TT-BXD**.
 5. Cuối tháng bấm **📅 Tổng hợp tháng** để xem ma trận 28–31 ngày × từng công nhân, nhập **Tạm ứng** và **Thưởng/Phạt** để tính **Thực lĩnh**, sau đó bấm **📋 Copy Zalo bảng tháng** hoặc **⬇️ Xuất CSV bảng lương tháng** mở bằng Excel.
 
 ---

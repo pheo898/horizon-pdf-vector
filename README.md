@@ -82,3 +82,9 @@ Hãy chỉ sửa đúng file/khối liên quan (hoặc đưa patch rõ ràng) ch
 - **Biên bản Nghiệm thu Punch-list PDF (`🖨️ Biên bản Punch-list PDF`):** tự sinh mã lỗi theo lớp (`TC-01`, `H12-01`...), gắn nhãn ảnh **TRƯỚC / SAU** xử lý và xuất biên bản in/PDF kèm sơ đồ chấm vị trí lỗi + khung ký tên 3 bên.
 - **Chấm công nâng cao:** tự đóng dấu ngày–giờ–tổ đội (watermark) lên ảnh chụp cả tổ, nút **🔒 Chốt khóa ngày**, phân loại **Công sản lượng chính** vs **Phát sinh/Sửa lỗi**, và thêm cột **Tạm ứng / Thưởng–Phạt / Thực lĩnh** trong bảng lương tháng.
 - **Hướng dẫn sử dụng tích hợp:** nút **📖 Hướng dẫn** ngay trên thanh công cụ và file `HUONG_DAN_SU_DUNG.md` đi kèm trong gói.
+
+
+## Cập nhật v2.0.21 — Bộ định mức nền móng & sàn hầm nhà cao tầng theo Thông tư 38/2026/TT-BXD
+- **Cập nhật chuẩn pháp lý mới nhất:** chuyển toàn bộ hệ thống định mức tham chiếu từ TT 12/2021/TT-BXD sang **Thông tư 38/2026/TT-BXD** (hiệu lực 01/07/2026).
+- **Mở rộng từ 25 lên 58 đầu mục định mức chuyên sâu (8 nhóm)** cho nền móng & sàn hầm nhà cao tầng: Đào đất/Phá đầu cọc/Barrette, **Cốt thép Đài móng & Móng bè** (tách ĐK ≤10/≤18/>18 mm, gia công bãi vs lắp dựng hố móng, Coupler), **Cốt thép Sàn hầm/Dầm/Cột vách** (tách ĐK ≤10/≤18/>18 mm, thép kê chân chó sàn 2 lớp, khoan cấy Epoxy, nắn chỉnh thép chờ), Cốp pha/Shoring/Giáo chống, Bê tông & Hardener, Chống thấm Waterstop/Swellstop/Màng khò, và Xử lý Defect/Bàn giao mặt bằng.
+- **Bộ lọc nhóm công tác (`#normRefGroupFilter`):** lọc nhanh trong hộp thoại **📘 Bảng định mức** và bổ sung đủ đơn vị tính (`lỗ`, `mối`, `cái`, `đầu cọc`).

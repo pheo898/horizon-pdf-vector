@@ -5501,44 +5501,81 @@
     downloadCsvText(csv, "horizon_tien_do_" + today + ".csv");
   }
 
-  // --- Daily Labor Management & Efficiency Evaluation (TT 12/2021/TT-BXD Basic Norms + Custom OT) ---
+  // --- Daily Labor Management & Efficiency Evaluation (TT 38/2026/TT-BXD Basic Norms + Custom OT) ---
   const LABOR_NORM_REFS = [
-    // 1. Đào đắp & Nền móng (Chương AB)
-    { id: "ab_1131_1", group: "1. Đào đắp & Nền móng (AB)", code: "AB.1131", name: "Đào sửa hố móng thủ công — Đất cấp I", normPerManDay: 1.79, unit: "m³", manDaysPerUnit: "0,56 công/m³", refNote: "TT 12/2021/TT-BXD · Rộng ≤3m, sâu ≤1m" },
-    { id: "ab_1131_2", group: "1. Đào đắp & Nền móng (AB)", code: "AB.1131", name: "Đào sửa hố móng thủ công — Đất cấp II", normPerManDay: 1.22, unit: "m³", manDaysPerUnit: "0,82 công/m³", refNote: "TT 12/2021/TT-BXD · Rộng ≤3m, sâu ≤1m" },
-    { id: "ab_1131_3", group: "1. Đào đắp & Nền móng (AB)", code: "AB.1131", name: "Đào sửa hố móng thủ công — Đất cấp III", normPerManDay: 0.81, unit: "m³", manDaysPerUnit: "1,24 công/m³", refNote: "TT 12/2021/TT-BXD · Rộng ≤3m, sâu ≤1m" },
-    { id: "ab_13", group: "1. Đào đắp & Nền móng (AB)", code: "AB.13", name: "Đắp cát / đất công trình đầm cóc (K=0,95)", normPerManDay: 2.22, unit: "m³", manDaysPerUnit: "0,45 công/m³", refNote: "TT 12/2021/TT-BXD · Tham chiếu đầm thủ công/đầm cóc" },
+    // 1. Đào đất, Cọc & Hố đào sâu (AB / AC)
+    { id: "ab_2511_2", group: "1. Đào đất, Cọc & Hố đào sâu (AB / AC)", code: "AB.2511", name: "Đào hố móng / hố pit bằng máy đào kết hợp sửa thủ công (Đất cấp II)", normPerManDay: 8.33, unit: "m³", manDaysPerUnit: "0,12 công/m³", refNote: "TT 38/2026/TT-BXD · Phần nhân công sửa hố kết hợp máy đào" },
+    { id: "ab_2511_3", group: "1. Đào đất, Cọc & Hố đào sâu (AB / AC)", code: "AB.2511", name: "Đào hố móng / hố pit bằng máy đào kết hợp sửa thủ công (Đất cấp III)", normPerManDay: 5.56, unit: "m³", manDaysPerUnit: "0,18 công/m³", refNote: "TT 38/2026/TT-BXD · Phần nhân công sửa hố kết hợp máy đào" },
+    { id: "ab_1131_1", group: "1. Đào đất, Cọc & Hố đào sâu (AB / AC)", code: "AB.1131", name: "Đào sửa hố móng thủ công — Đất cấp I", normPerManDay: 1.79, unit: "m³", manDaysPerUnit: "0,56 công/m³", refNote: "TT 38/2026/TT-BXD · Rộng ≤3m, sâu ≤1m" },
+    { id: "ab_1131_2", group: "1. Đào đất, Cọc & Hố đào sâu (AB / AC)", code: "AB.1131", name: "Đào sửa hố móng thủ công — Đất cấp II", normPerManDay: 1.22, unit: "m³", manDaysPerUnit: "0,82 công/m³", refNote: "TT 38/2026/TT-BXD · Rộng ≤3m, sâu ≤1m" },
+    { id: "ab_1131_3", group: "1. Đào đất, Cọc & Hố đào sâu (AB / AC)", code: "AB.1131", name: "Đào sửa hố móng thủ công — Đất cấp III", normPerManDay: 0.81, unit: "m³", manDaysPerUnit: "1,24 công/m³", refNote: "TT 38/2026/TT-BXD · Rộng ≤3m, sâu ≤1m" },
+    { id: "ac_321", group: "1. Đào đất, Cọc & Hố đào sâu (AB / AC)", code: "AA.221", name: "Đập / phá đầu cọc khoan nhồi bê tông cốt thép (máy nén khí / búa đục)", normPerManDay: 0.45, unit: "m³", manDaysPerUnit: "2,22 công/m³", refNote: "TT 38/2026/TT-BXD · Phá BT đầu cọc + nắn sạch thép chờ" },
+    { id: "ac_322", group: "1. Đào đất, Cọc & Hố đào sâu (AB / AC)", code: "AA.222", name: "Phá đầu cọc ly tâm D500–D600 & làm sạch lồng thép neo", normPerManDay: 4.0, unit: "đầu cọc", manDaysPerUnit: "0,25 công/đầu cọc", refNote: "Tham chiếu thi công móng cọc nhà cao tầng" },
+    { id: "ac_bar", group: "1. Đào đất, Cọc & Hố đào sâu (AB / AC)", code: "AA.223", name: "Xén đầu tường vây Barrette & đục nhám tạo liên kết dầm bo", normPerManDay: 0.38, unit: "m³", manDaysPerUnit: "2,63 công/m³", refNote: "TT 38/2026/TT-BXD · BT tường vây mác cao, thép dày" },
+    { id: "ab_13", group: "1. Đào đất, Cọc & Hố đào sâu (AB / AC)", code: "AB.13", name: "Đắp cát / đất tôn nền hầm đầm cóc (K=0,95)", normPerManDay: 2.22, unit: "m³", manDaysPerUnit: "0,45 công/m³", refNote: "TT 38/2026/TT-BXD · Đầm từng lớp 20–25cm" },
 
-    // 2. Công tác Bê tông (Chương AF.1 - AF.3)
-    { id: "af_11", group: "2. Công tác Bê tông (AF)", code: "AF.111", name: "Đổ bê tông lót móng thủ công (đá 4×6)", normPerManDay: 0.95, unit: "m³", manDaysPerUnit: "1,05 công/m³", refNote: "TT 12/2021/TT-BXD · Trộn đổ thủ công/máy trộn tại chỗ" },
-    { id: "af_321", group: "2. Công tác Bê tông (AF)", code: "AF.321", name: "Đổ bê tông thương phẩm móng / đáy bể bằng bơm", normPerManDay: 5.56, unit: "m³", manDaysPerUnit: "0,18 công/m³", refNote: "TT 12/2021/TT-BXD · Bơm bê tông + đầm dùi" },
-    { id: "af_322", group: "2. Công tác Bê tông (AF)", code: "AF.322", name: "Đổ bê tông thương phẩm cột / vách bằng bơm", normPerManDay: 3.03, unit: "m³", manDaysPerUnit: "0,33 công/m³", refNote: "TT 12/2021/TT-BXD · Bơm bê tông cột, tường vách" },
-    { id: "af_323", group: "2. Công tác Bê tông (AF)", code: "AF.323", name: "Đổ bê tông thương phẩm dầm / sàn bằng bơm", normPerManDay: 4.17, unit: "m³", manDaysPerUnit: "0,24 công/m³", refNote: "TT 12/2021/TT-BXD · Bơm bê tông dầm, sàn" },
-    { id: "af_xoa", group: "2. Công tác Bê tông (AF)", code: "AF.HT", name: "Cán xoa phẳng hoàn thiện mặt bê tông sàn/đáy", normPerManDay: 12.5, unit: "m²", manDaysPerUnit: "0,08 công/m²", refNote: "Tham chiếu thi công cơ bản" },
+    // 2. Cốt thép Đài móng & Móng băng / Móng bè (AF.611)
+    { id: "af_611_10", group: "2. Cốt thép Đài móng & Móng bè (AF.611)", code: "AF.6111", name: "Gia công & lắp dựng cốt thép đài móng, giằng móng — ĐK ≤10 mm", normPerManDay: 92, unit: "kg", manDaysPerUnit: "10,87 công/tấn", refNote: "TT 38/2026/TT-BXD · Thép đai, thép cấu tạo đài/giằng móng" },
+    { id: "af_611_18", group: "2. Cốt thép Đài móng & Móng bè (AF.611)", code: "AF.6112", name: "Gia công & lắp dựng cốt thép đài móng, giằng móng — ĐK ≤18 mm", normPerManDay: 115, unit: "kg", manDaysPerUnit: "8,70 công/tấn", refNote: "TT 38/2026/TT-BXD · Thép D12–D18 đài móng, giằng, bể ngầm" },
+    { id: "af_611_gt18", group: "2. Cốt thép Đài móng & Móng bè (AF.611)", code: "AF.6113", name: "Gia công & lắp dựng cốt thép đài móng, móng bè — ĐK >18 mm (D20–D32)", normPerManDay: 147, unit: "kg", manDaysPerUnit: "6,80 công/tấn", refNote: "TT 38/2026/TT-BXD · Thép chịu lực chính đài cọc, móng bè" },
+    { id: "af_611_gc", group: "2. Cốt thép Đài móng & Móng bè (AF.611)", code: "AF.611-GC", name: "Riêng công tác GIA CÔNG (cắt, uốn) cốt thép đài móng tại bãi", normPerManDay: 333, unit: "kg", manDaysPerUnit: "3,00 công/tấn", refNote: "Tách ~38% định mức gia công tại bãi (cắt máy + uốn)" },
+    { id: "af_611_ld", group: "2. Cốt thép Đài móng & Móng bè (AF.611)", code: "AF.611-LD", name: "Riêng công tác LẮP DỰNG & BUỘC cốt thép đài móng tại hố móng", normPerManDay: 208, unit: "kg", manDaysPerUnit: "4,80 công/tấn", refNote: "Tách ~62% định mức lắp dựng tại hố đài móng" },
+    { id: "af_611_cp", group: "2. Cốt thép Đài móng & Móng bè (AF.611)", code: "AF.671", name: "Nối cốt thép đài móng / cột / vách bằng ống nối ren Coupler (D20–D32)", normPerManDay: 32, unit: "mối", manDaysPerUnit: "0,031 công/mối", refNote: "TT 38/2026/TT-BXD · Tiện ren đầu thanh + vặn siết Coupler" },
 
-    // 3. Công tác Cốp pha / Ván khuôn (Chương AF.81)
-    { id: "af_811_m", group: "3. Cốp pha / Ván khuôn (AF.81)", code: "AF.811", name: "Lắp dựng + tháo dỡ ván khuôn móng (trọn gói)", normPerManDay: 5.56, unit: "m²", manDaysPerUnit: "18,0 công/100m²", refNote: "TT 12/2021/TT-BXD · Ván khuôn móng vuông/chữ nhật" },
-    { id: "af_811_v", group: "3. Cốp pha / Ván khuôn (AF.81)", code: "AF.811", name: "Lắp dựng cốp pha vách / cột (riêng phần lắp)", normPerManDay: 7.41, unit: "m²", manDaysPerUnit: "13,5 công/100m²", refNote: "Quy đổi ~65% phần lắp dựng từ AF.811" },
-    { id: "af_8114", group: "3. Cốp pha / Ván khuôn (AF.81)", code: "AF.8114", name: "Lắp dựng cốp pha dầm / sàn (riêng phần lắp)", normPerManDay: 7.14, unit: "m²", manDaysPerUnit: "14,0 công/100m²", refNote: "Quy đổi ~65% phần lắp dựng từ AF.8114" },
-    { id: "af_81_thao", group: "3. Cốp pha / Ván khuôn (AF.81)", code: "AF.81", name: "Tháo dỡ & vệ sinh cốp pha (riêng phần tháo)", normPerManDay: 18.18, unit: "m²", manDaysPerUnit: "5,5 công/100m²", refNote: "Quy đổi ~30% phần tháo dỡ & thu dọn từ AF.81" },
+    // 3. Cốt thép Sàn hầm, Dầm & Cột / Vách hầm (AF.614 - AF.617)
+    { id: "af_617_10", group: "3. Cốt thép Sàn hầm, Dầm & Cột/Vách (AF.61)", code: "AF.6171", name: "Gia công & lắp dựng cốt thép sàn hầm / bản đáy — ĐK ≤10 mm", normPerManDay: 89, unit: "kg", manDaysPerUnit: "11,24 công/tấn", refNote: "TT 38/2026/TT-BXD · Lưới thép sàn hầm D8–D10" },
+    { id: "af_617_18", group: "3. Cốt thép Sàn hầm, Dầm & Cột/Vách (AF.61)", code: "AF.6172", name: "Gia công & lắp dựng cốt thép sàn hầm / bản đáy — ĐK ≤18 mm (D12–D18)", normPerManDay: 110, unit: "kg", manDaysPerUnit: "9,09 công/tấn", refNote: "TT 38/2026/TT-BXD · Thép sàn hầm 2 lớp, bản đáy bể ngầm" },
+    { id: "af_617_gt18", group: "3. Cốt thép Sàn hầm, Dầm & Cột/Vách (AF.61)", code: "AF.6173", name: "Gia công & lắp dựng cốt thép sàn hầm dày / sàn chuyển — ĐK >18 mm", normPerManDay: 133, unit: "kg", manDaysPerUnit: "7,52 công/tấn", refNote: "TT 38/2026/TT-BXD · Sàn đáy hầm dày, sàn chuyển chịu lực lớn" },
+    { id: "af_617_gc", group: "3. Cốt thép Sàn hầm, Dầm & Cột/Vách (AF.61)", code: "AF.617-GC", name: "Riêng công tác GIA CÔNG cốt thép sàn hầm tại bãi", normPerManDay: 285, unit: "kg", manDaysPerUnit: "3,50 công/tấn", refNote: "Tách riêng phần cắt, uốn mỏ thép sàn hầm tại bãi" },
+    { id: "af_617_ld", group: "3. Cốt thép Sàn hầm, Dầm & Cột/Vách (AF.61)", code: "AF.617-LD", name: "Riêng công tác RẢI & BUỘC cốt thép sàn hầm 2 lớp tại mặt bằng", normPerManDay: 175, unit: "kg", manDaysPerUnit: "5,70 công/tấn", refNote: "Tách riêng phần rải lưới, buộc kẽm, kê con kê bê tông" },
+    { id: "af_617_ke", group: "3. Cốt thép Sàn hầm, Dầm & Cột/Vách (AF.61)", code: "AF.617-KE", name: "Gia công & lắp đặt thép kê (chân chó / ghế kê) sàn hầm 2 lớp", normPerManDay: 120, unit: "cái", manDaysPerUnit: "0,0083 công/cái", refNote: "Tham chiếu thi công sàn hầm 2 lớp (D12–D16)" },
+    { id: "af_615_18", group: "3. Cốt thép Sàn hầm, Dầm & Cột/Vách (AF.61)", code: "AF.6152", name: "Gia công & lắp dựng cốt thép dầm, giằng sàn hầm — ĐK ≤18 mm", normPerManDay: 104, unit: "kg", manDaysPerUnit: "9,60 công/tấn", refNote: "TT 38/2026/TT-BXD · Dầm sàn hầm, giằng móng" },
+    { id: "af_615_gt18", group: "3. Cốt thép Sàn hầm, Dầm & Cột/Vách (AF.61)", code: "AF.6153", name: "Gia công & lắp dựng cốt thép dầm, giằng sàn hầm — ĐK >18 mm", normPerManDay: 135, unit: "kg", manDaysPerUnit: "7,40 công/tấn", refNote: "TT 38/2026/TT-BXD · Thép chủ dầm hầm D20–D32" },
+    { id: "af_614_18", group: "3. Cốt thép Sàn hầm, Dầm & Cột/Vách (AF.61)", code: "AF.6142", name: "Gia công & lắp dựng cốt thép cột, vách hầm, lõi thang — ĐK ≤18 mm", normPerManDay: 98, unit: "kg", manDaysPerUnit: "10,20 công/tấn", refNote: "TT 38/2026/TT-BXD · Vách W250, vách bể ngầm, thép đai cột" },
+    { id: "af_614_gt18", group: "3. Cốt thép Sàn hầm, Dầm & Cột/Vách (AF.61)", code: "AF.6143", name: "Gia công & lắp dựng cốt thép cột, vách hầm, lõi thang — ĐK >18 mm", normPerManDay: 123, unit: "kg", manDaysPerUnit: "8,10 công/tấn", refNote: "TT 38/2026/TT-BXD · Thép dọc cột/vách tầng hầm D20–D32" },
+    { id: "af_68_kc", group: "3. Cốt thép Sàn hầm, Dầm & Cột/Vách (AF.61)", code: "AF.681", name: "Khoan cấy thép chờ bằng keo Epoxy (D12–D25, sâu 10–15D)", normPerManDay: 28, unit: "lỗ", manDaysPerUnit: "0,036 công/lỗ", refNote: "TT 38/2026/TT-BXD & định mức công trường (khoan + thổi bụi + bơm keo + cắm thép)" },
+    { id: "af_68_nc", group: "3. Cốt thép Sàn hầm, Dầm & Cột/Vách (AF.61)", code: "HT.TC", name: "Nắn chỉnh, căn tim & vệ sinh rỉ/vữa thép chờ vách, cột hầm", normPerManDay: 45, unit: "điểm", manDaysPerUnit: "0,022 công/điểm", refNote: "Tham chiếu công tác nghiệm thu bàn giao mặt bằng móng" },
 
-    // 4. Công tác Cốt thép (Chương AF.61)
-    { id: "af_611", group: "4. Công tác Cốt thép (AF.61)", code: "AF.611", name: "Gia công & lắp dựng cốt thép móng", normPerManDay: 125, unit: "kg", manDaysPerUnit: "8,0 công/tấn", refNote: "TT 12/2021/TT-BXD · Cốt thép móng ĐK ≤18–>18mm" },
-    { id: "af_614", group: "4. Công tác Cốt thép (AF.61)", code: "AF.614", name: "Gia công & lắp dựng cốt thép cột, vách", normPerManDay: 100, unit: "kg", manDaysPerUnit: "10,0 công/tấn", refNote: "TT 12/2021/TT-BXD · Cốt thép cột, trụ, vách" },
-    { id: "af_615", group: "4. Công tác Cốt thép (AF.61)", code: "AF.615", name: "Gia công & lắp dựng cốt thép dầm, giằng", normPerManDay: 104, unit: "kg", manDaysPerUnit: "9,58 công/tấn", refNote: "TT 12/2021/TT-BXD · Cốt thép xà dầm, giằng" },
-    { id: "af_617", group: "4. Công tác Cốt thép (AF.61)", code: "AF.617", name: "Gia công & lắp dựng cốt thép sàn, mái", normPerManDay: 94.6, unit: "kg", manDaysPerUnit: "10,57 công/tấn", refNote: "TT 12/2021/TT-BXD · Cốt thép sàn mái (ĐK ≤10–18mm)" },
+    // 4. Cốp pha, Shoring & Giáo chống tầng hầm (AF.81 / AI)
+    { id: "af_811_m", group: "4. Cốp pha, Shoring & Giáo chống hầm (AF.81)", code: "AF.811", name: "Lắp dựng + tháo dỡ ván khuôn đài móng, giằng móng (trọn gói)", normPerManDay: 5.56, unit: "m²", manDaysPerUnit: "18,0 công/100m²", refNote: "TT 38/2026/TT-BXD · Ván khuôn phủ phim / định hình đài móng" },
+    { id: "af_811_v", group: "4. Cốp pha, Shoring & Giáo chống hầm (AF.81)", code: "AF.8112", name: "Lắp dựng cốp pha phủ phim vách hầm / bể ngầm / lõi thang (riêng lắp)", normPerManDay: 7.41, unit: "m²", manDaysPerUnit: "13,5 công/100m²", refNote: "TT 38/2026/TT-BXD · Quy đổi ~65% phần lắp dựng + ty xuyên" },
+    { id: "af_8114", group: "4. Cốp pha, Shoring & Giáo chống hầm (AF.81)", code: "AF.8114", name: "Lắp dựng cốp pha dầm, sàn hầm, ram dốc (riêng phần lắp)", normPerManDay: 7.14, unit: "m²", manDaysPerUnit: "14,0 công/100m²", refNote: "TT 38/2026/TT-BXD · Quy đổi ~65% phần lắp dựng" },
+    { id: "af_811_pit", group: "4. Cốp pha, Shoring & Giáo chống hầm (AF.81)", code: "AF.8115", name: "Lắp dựng cốp pha hố H1, H2, hố pit thang máy, hố thu sâu", normPerManDay: 5.88, unit: "m²", manDaysPerUnit: "17,0 công/100m²", refNote: "Hố sâu chật hẹp, chống tăng phức tạp" },
+    { id: "af_81_thao", group: "4. Cốp pha, Shoring & Giáo chống hầm (AF.81)", code: "AF.81-T", name: "Tháo dỡ & vệ sinh cốp pha vách / sàn / bể (riêng phần tháo)", normPerManDay: 18.18, unit: "m²", manDaysPerUnit: "5,5 công/100m²", refNote: "TT 38/2026/TT-BXD · Quy đổi ~30% phần tháo dỡ & xếp gọn" },
+    { id: "af_81_thaopit", group: "4. Cốp pha, Shoring & Giáo chống hầm (AF.81)", code: "AF.81-TP", name: "Tháo dỡ cốp pha hố H1/H2/hố pit & thép hộp chân vách hầm còn lại", normPerManDay: 12.5, unit: "m²", manDaysPerUnit: "8,0 công/100m²", refNote: "Hạng mục tháo dỡ khó trong hố sâu & chân vách hầm" },
+    { id: "al_611", group: "4. Cốp pha, Shoring & Giáo chống hầm (AF.81)", code: "AL.611", name: "Lắp dựng & tháo dỡ hệ giàn giáo chống siêu trọng sàn hầm (Ringlock/Pal)", normPerManDay: 14.3, unit: "m²", manDaysPerUnit: "7,0 công/100m²", refNote: "TT 38/2026/TT-BXD · Tính theo m² mặt bằng sàn hầm" },
+    { id: "ai_119", group: "4. Cốp pha, Shoring & Giáo chống hầm (AF.81)", code: "AI.119", name: "Lắp dựng / tháo dỡ hệ văng chống thép hình H/I (Shoring hố đào)", normPerManDay: 0.42, unit: "tấn", manDaysPerUnit: "2,38 công/tấn", refNote: "TT 38/2026/TT-BXD · Kết hợp cẩu lắp dựng / tháo dỡ thanh chống" },
 
-    // 5. Công tác Xây & Trát (Chương AE / AK)
-    { id: "ae_221", group: "5. Xây tường & Trát (AE / AK)", code: "AE.221", name: "Xây tường gạch thẳng dày 100–110 mm", normPerManDay: 5.0, unit: "m²", manDaysPerUnit: "0,20 công/m²", refNote: "TT 12/2021/TT-BXD · Tường gạch ống/đặc dày ≤11cm" },
-    { id: "ae_222", group: "5. Xây tường & Trát (AE / AK)", code: "AE.222", name: "Xây tường gạch thẳng dày 200–220 mm", normPerManDay: 2.86, unit: "m²", manDaysPerUnit: "0,35 công/m²", refNote: "TT 12/2021/TT-BXD · Tường gạch dày ≤33cm" },
-    { id: "ak_212", group: "5. Xây tường & Trát (AE / AK)", code: "AK.212", name: "Trát tường trong dày 15 mm", normPerManDay: 6.25, unit: "m²", manDaysPerUnit: "0,16 công/m²", refNote: "TT 12/2021/TT-BXD · Vữa xi măng cát mịn" },
-    { id: "ak_211", group: "5. Xây tường & Trát (AE / AK)", code: "AK.211", name: "Trát tường ngoài dày 15 mm", normPerManDay: 5.0, unit: "m²", manDaysPerUnit: "0,20 công/m²", refNote: "TT 12/2021/TT-BXD · Trát tường ngoài nhà" },
+    // 5. Công tác Bê tông Nền móng & Sàn hầm (AF.1 - AF.3)
+    { id: "af_11", group: "5. Bê tông Nền móng & Sàn hầm (AF)", code: "AF.111", name: "Đổ bê tông lót móng / đáy hầm (đá 4×6 hoặc BT thương phẩm)", normPerManDay: 2.5, unit: "m³", manDaysPerUnit: "0,40 công/m³", refNote: "TT 38/2026/TT-BXD · Đổ bơm/máng + san gạt phẳng" },
+    { id: "af_321", group: "5. Bê tông Nền móng & Sàn hầm (AF)", code: "AF.321", name: "Đổ bê tông thương phẩm đài móng, bản đáy hầm, đáy bể bằng bơm", normPerManDay: 5.56, unit: "m³", manDaysPerUnit: "0,18 công/m³", refNote: "TT 38/2026/TT-BXD · Bơm bê tông + đầm dùi + bảo dưỡng" },
+    { id: "af_322", group: "5. Bê tông Nền móng & Sàn hầm (AF)", code: "AF.322", name: "Đổ bê tông thương phẩm cột, vách hầm, lõi thang máy bằng bơm", normPerManDay: 3.03, unit: "m³", manDaysPerUnit: "0,33 công/m³", refNote: "TT 38/2026/TT-BXD · Đổ từng lớp vách hầm chống phân tầng" },
+    { id: "af_323", group: "5. Bê tông Nền móng & Sàn hầm (AF)", code: "AF.323", name: "Đổ bê tông thương phẩm dầm, sàn hầm, ram dốc bằng bơm", normPerManDay: 4.17, unit: "m³", manDaysPerUnit: "0,24 công/m³", refNote: "TT 38/2026/TT-BXD · Bơm bê tông dầm sàn + đầm bàn/dùi" },
+    { id: "af_xoa", group: "5. Bê tông Nền móng & Sàn hầm (AF)", code: "AF.HT1", name: "Cán thước, xoa phẳng hoàn thiện mặt bê tông sàn hầm / đáy bể", normPerManDay: 14.3, unit: "m²", manDaysPerUnit: "0,07 công/m²", refNote: "Xoa máy kết hợp hoàn thiện thủ công mép vách/cột" },
+    { id: "af_hard", group: "5. Bê tông Nền móng & Sàn hầm (AF)", code: "AF.HT2", name: "Rải bột & xoa nền tăng cứng bề mặt (Hardener) sàn hầm", normPerManDay: 20.0, unit: "m²", manDaysPerUnit: "0,05 công/m²", refNote: "Thi công 2 lượt rải bột tăng cứng + máy xoa cánh quạt" },
 
-    // 6. Chống thấm & Hoàn thiện (Chương AK)
-    { id: "ak_9", group: "6. Chống thấm & Hoàn thiện (AK)", code: "AK.9", name: "Quét chống thấm bề mặt 2 lớp (Sika / gốc XM)", normPerManDay: 16.67, unit: "m²", manDaysPerUnit: "0,06 công/m²", refNote: "TT 12/2021/TT-BXD · Quét dung dịch chống thấm" },
-    { id: "ak_51", group: "6. Chống thấm & Hoàn thiện (AK)", code: "AK.51", name: "Lát nền gạch ceramic (400×400 – 600×600)", normPerManDay: 5.56, unit: "m²", manDaysPerUnit: "0,18 công/m²", refNote: "TT 12/2021/TT-BXD · Lát nền gạch hoàn thiện" },
-    { id: "ak_31", group: "6. Chống thấm & Hoàn thiện (AK)", code: "AK.31", name: "Ốp tường gạch ceramic", normPerManDay: 4.0, unit: "m²", manDaysPerUnit: "0,25 công/m²", refNote: "TT 12/2021/TT-BXD · Ốp gạch tường trong nhà" },
-    { id: "ht_ty", group: "6. Chống thấm & Hoàn thiện (AK)", code: "HT.TY", name: "Đục tẩy & vá lỗ ty chống thấm vách bể (Sika Grout)", normPerManDay: 35, unit: "điểm", manDaysPerUnit: "0,029 công/điểm", refNote: "Tham chiếu thi công bể ngầm hiện trường" }
+    // 6. Chống thấm Tầng hầm & Mạch ngừng (AK.9)
+    { id: "ak_ws", group: "6. Chống thấm Tầng hầm & Mạch ngừng (AK.9)", code: "AF.911", name: "Lắp đặt băng cản nước Waterstop (PVC / băng tôn) mạch ngừng vách – đáy", normPerManDay: 22.0, unit: "md", manDaysPerUnit: "0,045 công/md", refNote: "TT 38/2026/TT-BXD · Cố định vào thép chờ + hàn nối nhiệt" },
+    { id: "ak_sw", group: "6. Chống thấm Tầng hầm & Mạch ngừng (AK.9)", code: "AF.912", name: "Dán thanh trương nở (Swellstop) tại mạch ngừng cổ ống / chân vách", normPerManDay: 35.0, unit: "md", manDaysPerUnit: "0,029 công/md", refNote: "Vệ sinh bề mặt + quét keo lót + dán thanh trương nở" },
+    { id: "ak_mk", group: "6. Chống thấm Tầng hầm & Mạch ngừng (AK.9)", code: "AK.931", name: "Thi công màng khò nóng / màng tự dính chống thấm đáy & vách hầm", normPerManDay: 11.1, unit: "m²", manDaysPerUnit: "0,09 công/m²", refNote: "TT 38/2026/TT-BXD · Quét primer + khò/dán chồng mí 10cm" },
+    { id: "ak_9", group: "6. Chống thấm Tầng hầm & Mạch ngừng (AK.9)", code: "AK.911", name: "Quét chống thấm bề mặt 2 lớp gốc xi măng / tinh thể thẩm thấu (Sika)", normPerManDay: 16.67, unit: "m²", manDaysPerUnit: "0,06 công/m²", refNote: "TT 38/2026/TT-BXD · Quét 2 lớp vuông góc nhau" },
+    { id: "ak_bo", group: "6. Chống thấm Tầng hầm & Mạch ngừng (AK.9)", code: "AK.941", name: "Bo góc chân tường vách–đáy hầm & dán lưới thủy tinh gia cường", normPerManDay: 25.0, unit: "md", manDaysPerUnit: "0,04 công/md", refNote: "Vữa polymer bo góc R50 + lưới gia cường chống nứt góc" },
+    { id: "ak_bv", group: "6. Chống thấm Tầng hầm & Mạch ngừng (AK.9)", code: "AK.512", name: "Cán vữa / đổ bê tông bảo vệ lớp chống thấm đáy hầm (dày 30–50 mm)", normPerManDay: 12.5, unit: "m²", manDaysPerUnit: "0,08 công/m²", refNote: "TT 38/2026/TT-BXD · Bảo vệ màng chống thấm trước khi rải thép" },
+
+    // 7. Xử lý Defect, Sửa lỗi & Bàn giao mặt bằng hầm (HT / QC)
+    { id: "ht_duc", group: "7. Xử lý Defect & Bàn giao mặt bằng (QC)", code: "HT.DUC", name: "Đục tẩy bê tông thừa chân vách, chân cột, mặt nền sàn hầm", normPerManDay: 4.5, unit: "m²", manDaysPerUnit: "0,22 công/m²", refNote: "Máy đục điện kết hợp đục tay gọn chân vách/cột" },
+    { id: "ht_h1h2", group: "7. Xử lý Defect & Bàn giao mặt bằng (QC)", code: "HT.H12", name: "Cắt mí tạo gờ hố H1, H2 bằng máy cắt bê tông + đục sửa cạnh", normPerManDay: 10.0, unit: "md", manDaysPerUnit: "0,10 công/md", refNote: "Định mức thực tế hoàn thiện hố H1/H2 bàn giao Phú Xuân" },
+    { id: "ht_mai", group: "7. Xử lý Defect & Bàn giao mặt bằng (QC)", code: "HT.MAI", name: "Mài ráp mạch ngừng bê tông bằng máy mài đĩa kim cương", normPerManDay: 18.0, unit: "md", manDaysPerUnit: "0,056 công/md", refNote: "Mài phẳng giáp nối đợt đổ bê tông & tẩy vữa bám" },
+    { id: "ht_nut", group: "7. Xử lý Defect & Bàn giao mặt bằng (QC)", code: "HT.NUT", name: "Xử lý vết nứt dọc mạch ngừng (cắt rãnh V, gắn kim, bơm keo Epoxy/PU)", normPerManDay: 6.5, unit: "md", manDaysPerUnit: "0,154 công/md", refNote: "Cắt chữ V + trám bề mặt + bơm áp lực keo Epoxy/PU" },
+    { id: "ht_ty", group: "7. Xử lý Defect & Bàn giao mặt bằng (QC)", code: "HT.TY", name: "Cắt ty, đục rộng & trám lỗ ty chống thấm vách bể (Sika Grout)", normPerManDay: 35.0, unit: "điểm", manDaysPerUnit: "0,029 công/điểm", refNote: "Cắt âm ty 2–3cm + quét kết nối + trám vữa không co ngót" },
+    { id: "ht_def", group: "7. Xử lý Defect & Bàn giao mặt bằng (QC)", code: "HT.DEF", name: "Đục sửa, vá khuyết tật rỗ tổ ong / defect sàn bê tông (vữa không co ngót)", normPerManDay: 3.5, unit: "m²", manDaysPerUnit: "0,286 công/m²", refNote: "Đục tới lớp BT đặc chắc + quét Latex + vá Sika Grout" },
+    { id: "ht_vs", group: "7. Xử lý Defect & Bàn giao mặt bằng (QC)", code: "HT.VS", name: "Dọn vệ sinh công nghiệp mặt bằng móng/hầm bàn giao (gom xà bần, xịt rửa)", normPerManDay: 65.0, unit: "m²", manDaysPerUnit: "0,015 công/m²", refNote: "Thu gom phế thải, hút nước đọng, xịt rửa sạch mặt bằng" },
+
+    // 8. Xây tường, Trát & Hoàn thiện bổ trợ (AE / AK)
+    { id: "ae_221", group: "8. Xây tường, Trát & Hoàn thiện (AE / AK)", code: "AE.221", name: "Xây tường gạch thẳng dày 100–110 mm (tường bao/kỹ thuật hầm)", normPerManDay: 5.0, unit: "m²", manDaysPerUnit: "0,20 công/m²", refNote: "TT 38/2026/TT-BXD · Tường gạch ống/đặc dày ≤11cm" },
+    { id: "ae_222", group: "8. Xây tường, Trát & Hoàn thiện (AE / AK)", code: "AE.222", name: "Xây tường gạch thẳng dày 200–220 mm", normPerManDay: 2.86, unit: "m²", manDaysPerUnit: "0,35 công/m²", refNote: "TT 38/2026/TT-BXD · Tường gạch dày ≤33cm" },
+    { id: "ak_212", group: "8. Xây tường, Trát & Hoàn thiện (AE / AK)", code: "AK.212", name: "Trát tường trong dày 15 mm", normPerManDay: 6.25, unit: "m²", manDaysPerUnit: "0,16 công/m²", refNote: "TT 38/2026/TT-BXD · Vữa xi măng cát mịn" },
+    { id: "ak_51", group: "8. Xây tường, Trát & Hoàn thiện (AE / AK)", code: "AK.51", name: "Lát nền gạch ceramic (400×400 – 600×600)", normPerManDay: 5.56, unit: "m²", manDaysPerUnit: "0,18 công/m²", refNote: "TT 38/2026/TT-BXD · Lát nền gạch hoàn thiện" }
   ];
 
   function populateLaborNormPresets() {
@@ -5550,7 +5587,7 @@
       if (!byGroup[item.group]) { byGroup[item.group] = []; groups.push(item.group); }
       byGroup[item.group].push(item);
     }
-    sel.innerHTML = '<option value="">-- Chọn công tác chuẩn (TT 12/2021/TT-BXD) hoặc tự nhập --</option>' +
+    sel.innerHTML = '<option value="">-- Chọn công tác chuẩn (TT 38/2026/TT-BXD) hoặc tự nhập --</option>' +
       groups.map((g) =>
         '<optgroup label="' + escapeHtml(g) + '">' +
           byGroup[g].map((it) =>
@@ -5564,7 +5601,15 @@
     const box = $("normRefList");
     if (!box) return;
     const q = (($("normRefSearchInput") && $("normRefSearchInput").value) || "").trim().toLowerCase();
+    const grpSel = $("normRefGroupFilter");
+    if (grpSel && grpSel.options.length <= 1) {
+      const allGrps = Array.from(new Set(LABOR_NORM_REFS.map((x) => x.group)));
+      grpSel.innerHTML = '<option value="all">Tất cả nhóm (' + LABOR_NORM_REFS.length + ' định mức)</option>' +
+        allGrps.map((g) => '<option value="' + escapeHtml(g) + '">' + escapeHtml(g) + '</option>').join("");
+    }
+    const gFilter = grpSel ? grpSel.value : "all";
     const filtered = LABOR_NORM_REFS.filter((it) => {
+      if (gFilter !== "all" && it.group !== gFilter) return false;
       if (!q) return true;
       return it.name.toLowerCase().includes(q) || it.code.toLowerCase().includes(q) || it.group.toLowerCase().includes(q) || it.refNote.toLowerCase().includes(q);
     });
@@ -7345,7 +7390,7 @@
 
   const GUIDE_SECTIONS = {
     overview:
-      '<h4>1. Giới thiệu Horizon PDF Vector v2.0.20</h4>' +
+      '<h4>1. Giới thiệu Horizon PDF Vector v2.0.21</h4>' +
       '<p>Ứng dụng chạy trực tiếp trên trình duyệt (PC, Galaxy Note/S Pen, iPhone/iPad) — không cần cài đặt, dữ liệu lưu riêng theo từng file PDF và có thể đồng bộ nhiều máy qua Supabase Cloud.</p>' +
       '<h4>2. Phân quyền theo 6 Phòng ban (🔐 góc trên phải)</h4>' +
       '<ul>' +
@@ -7379,7 +7424,7 @@
         '<li>Mở tab <strong>👷 Công nhật</strong> → bấm <strong>👥 Danh bạ CN</strong> để nhập danh sách công nhân kèm ảnh chân dung (hoặc dùng <em>Nhập nhanh nhiều người</em>).</li>' +
         '<li>Đầu ca &amp; cuối ca, bấm <strong>📷 Chấm công ảnh</strong> → chọn <strong>🌅 Ảnh Vào ca</strong> / <strong>🌇 Ảnh Tan ca</strong> → tải ảnh chụp cả tổ (ảnh tự đóng dấu ngày/giờ/tổ đội).</li>' +
         '<li>Kéo khung quanh từng công nhân trên ảnh (hoặc bấm <strong>✨ Tự tách khuôn mặt</strong>), đối chiếu song song với ảnh danh bạ để ghép tên → bấm <strong>✅ Áp vào bảng chấm công ngày</strong>.</li>' +
-        '<li>Cuối ngày bấm <strong>🔒 Chốt khóa ngày</strong> để khóa chỉnh sửa, và bấm <strong>🔄 Đẩy sang phiếu năng suất</strong> để chấm điểm hiệu suất theo định mức TT 12/2021/TT-BXD (phân biệt rõ Công sản lượng chính vs Phát sinh/Sửa lỗi).</li>' +
+        '<li>Cuối ngày bấm <strong>🔒 Chốt khóa ngày</strong> để khóa chỉnh sửa, và bấm <strong>🔄 Đẩy sang phiếu năng suất</strong> để chấm điểm hiệu suất theo định mức TT 38/2026/TT-BXD (phân biệt rõ Công sản lượng chính vs Phát sinh/Sửa lỗi).</li>' +
         '<li>Cuối tháng bấm <strong>📅 Tổng hợp tháng</strong> để xem ma trận 31 ngày, nhập <strong>Tạm ứng / Thưởng–Phạt</strong> ra cột <strong>Thực lĩnh</strong>, Copy Zalo hoặc xuất file <strong>CSV bảng lương Excel</strong>.</li>' +
       '</ol>',
     cloud:
@@ -7621,7 +7666,7 @@
     if ($("laborNormHint")) {
       $("laborNormHint").textContent = refHint
         ? ("[" + refHint.code + "] Hao phí chuẩn: " + refHint.manDaysPerUnit + " (" + refHint.refNote + ")")
-        : "Quy đổi từ định mức dự toán cơ bản TT 12/2021/TT-BXD (có thể chỉnh tay theo điều kiện hiện trường).";
+        : "Quy đổi từ định mức dự toán cơ bản TT 38/2026/TT-BXD (có thể chỉnh tay theo điều kiện hiện trường).";
     }
     $("laborWorkersInput").value = existing ? existing.workers : (pf.workers || 4);
     $("laborHoursInput").value = existing ? existing.hoursPerWorker : (pf.hoursPerWorker !== undefined ? pf.hoursPerWorker : 8);
@@ -8564,11 +8609,12 @@
     }
 
     if ($("normRefSearchInput")) $("normRefSearchInput").addEventListener("input", renderNormRefList);
+    if ($("normRefGroupFilter")) $("normRefGroupFilter").addEventListener("change", renderNormRefList);
     if ($("laborNormPreset")) $("laborNormPreset").addEventListener("change", () => {
       const refId = $("laborNormPreset").value;
       const ref = LABOR_NORM_REFS.find((x) => x.id === refId);
       if (!ref) {
-        if ($("laborNormHint")) $("laborNormHint").textContent = "Quy đổi từ định mức dự toán cơ bản TT 12/2021/TT-BXD (có thể chỉnh tay theo điều kiện hiện trường).";
+        if ($("laborNormHint")) $("laborNormHint").textContent = "Quy đổi từ định mức dự toán cơ bản TT 38/2026/TT-BXD (có thể chỉnh tay theo điều kiện hiện trường).";
         return;
       }
       $("laborNormInput").value = ref.normPerManDay;
@@ -9256,7 +9302,7 @@
 
   // Expose safe read/debug API for automated QA agents
   window.__HORIZON_DEBUG__ = {
-    version: "2.0.20",
+    version: "2.0.21",
     ROLE_DEFS,
     hasPerm,
     openRoleAccessModal,

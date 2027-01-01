@@ -71,3 +71,8 @@ Chưa có trình duyệt headless / Node.js trong môi trường đóng gói, n�
 - [ ] Mở `📅 Tổng hợp tháng` → nhập Tạm ứng & Thưởng/Phạt → kiểm tra cột Thực lĩnh, KPI và xuất CSV.
 - [ ] Tạo ghim lỗi QC kèm ảnh, đổi nhãn `TRƯỚC` / `SAU` → mở `📷 Nghiệm thu` → bấm `🖨️ Biên bản Punch-list PDF`.
 - [ ] Bấm `📖 Hướng dẫn` trên thanh công cụ → chuyển qua 5 tab hướng dẫn.
+
+
+## Kiểm thử v2.0.21 — Bộ 58 định mức nền móng & sàn hầm (TT 38/2026/TT-BXD)
+- [ ] Mở tab `👷 Công nhật` → `📘 Bảng định mức`: kiểm tra tiêu đề `TT 38/2026/TT-BXD`, bộ lọc 8 nhóm công tác (tổng 58 định mức).
+- [ ] Lọc nhóm `2. Cốt thép Đài móng & Móng bè` và `3. Cốt thép Sàn hầm, Dầm & Cột/Vách`, bấm `➕ Chấm công` trên các mục có đơn vị `kg`, `mối`, `lỗ`, `cái` → kiểm tra nạp đúng đơn vị và định mức.
