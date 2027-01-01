@@ -150,6 +150,7 @@
   let currentTab = "draw";
   let laborSelectedDate = "";
   let pendingInlineNote = null;
+  let pendingInlinePhotos = [];
   let cloudCfg = null;
   let cloudPushTimer = null;
   let cloudPollTimer = null;
@@ -1529,13 +1530,30 @@
     return { fontSize: 13, lineH: 17, charW: 7.4, padX: 9, padY: 5 };
   }
 
-  function measurePinBox(pin) {
-    const m = pinFontMetrics(pin && pin.fontSize);
+  function pinStatusPrefix(st) {
+    if (st === "open") return "🔴 ";
+    if (st === "fixing") return "🟡 ";
+    if (st === "done") return "🟢 ";
+    return "";
+  }
+
+  function pinDisplayLines(pin) {
     const rawLines = String((pin && pin.text) || "").split(/\r?\n/).map((ln) => ln.slice(0, 60));
     const lines = rawLines.length ? rawLines.slice(0, 8) : [""];
+    const pref = pinStatusPrefix(pin && pin.status);
+    const pCnt = (pin && Array.isArray(pin.photos)) ? pin.photos.length : 0;
+    const photoTag = pCnt > 0 ? (" 📷" + pCnt) : "";
+    if (pref) lines[0] = pref + lines[0];
+    if (photoTag) lines[0] = lines[0] + photoTag;
+    return lines;
+  }
+
+  function measurePinBox(pin) {
+    const m = pinFontMetrics(pin && pin.fontSize);
+    const lines = pinDisplayLines(pin);
     let maxLen = 4;
     for (const ln of lines) if (ln.length > maxLen) maxLen = ln.length;
-    const w = Math.min(340, Math.max(52, maxLen * m.charW + m.padX * 2));
+    const w = Math.min(360, Math.max(58, maxLen * m.charW + m.padX * 2));
     const h = lines.length * m.lineH + m.padY * 2;
     return { ...m, lines, w, h };
   }
@@ -2029,6 +2047,114 @@
     bar.style.bottom = isTouchCrosshairActive() ? "84px" : "36px";
   }
 
+  // Preset 7 Foundation Handover Inspection & Finishing Layers (v2.0.17)
+  const QC_INSPECTION_LAYERS = [
+    { id: "qc_rebar", name: "Thép chờ vách, cột (căn chỉnh/cấy)", color: "#ef4444", pattern: "solid", detail: "Kiểm tra vị trí thép chờ vách, cột; nắn chỉnh hoặc lập biện pháp khoan cấy thép cháy nặng" },
+    { id: "qc_h1h2", name: "Hố H1, H2 (cắt mí, tạo gờ)", color: "#f97316", pattern: "solid", detail: "Tháo cốp pha, cắt mí tạo gờ các hố H1, H2 và kiểm tra kích thước hình học" },
+    { id: "qc_crack", name: "Vết nứt giáp nối / mạch ngừng BT", color: "#a855f7", pattern: "solid", detail: "Mài ráp mạch ngừng bê tông, khoanh vùng & xử lý vết nứt dọc giáp nối các đợt đổ BT" },
+    { id: "qc_tierod", name: "Cắt & trám lỗ ty", color: "#06b6d4", pattern: "solid", detail: "Cắt ty xuyên vách, đục mở rộng đầu ty và trám vữa chống thấm không co ngót" },
+    { id: "qc_defect", name: "Defect bê tông (đục tẩy, mài, vá)", color: "#eab308", pattern: "solid", detail: "Đục tẩy bê tông chân vách/cột/mặt nền, xử lý rỗ/tổ ong & defect sàn theo trắc đạc" },
+    { id: "qc_formwork", name: "Tháo dỡ cốp pha còn lại", color: "#2563eb", pattern: "solid", detail: "Tháo dỡ cốp pha các bể khu 1-3, 2-3, hố thu, hố pit thang máy, thép hộp chân vách hầm" },
+    { id: "qc_clean", name: "Dọn vệ sinh mặt bằng bàn giao", color: "#16a34a", pattern: "solid", detail: "Thu dọn vật tư, xà bần, bơm hút nước, vệ sinh sạch mặt bằng bàn giao Phú Xuân" }
+  ];
+
+  function loadQcInspectionLayers() {
+    if (!Array.isArray(state.layers)) state.layers = [];
+    const existingIds = new Set(state.layers.map((l) => l.id));
+    let added = 0;
+    for (const q of QC_INSPECTION_LAYERS) {
+      if (!existingIds.has(q.id)) {
+        state.layers.push({
+          id: q.id,
+          name: q.name,
+          color: q.color,
+          visible: true,
+          opacity: 0.44,
+          pattern: q.pattern,
+          note: { itemName: q.name, team: "Ncons", elevation: "", status: "Đang làm", progress: 0, detail: q.detail }
+        });
+        added++;
+      }
+    }
+    if (added > 0) {
+      state.activeLayerId = QC_INSPECTION_LAYERS[0].id;
+      renderAll();
+      if ($("modalLayers") && $("modalLayers").classList.contains("is-open")) renderLayerManager();
+      if ($("modalQcGallery") && $("modalQcGallery").classList.contains("is-open")) renderQcGallery();
+      markDirty(true);
+      showToast("Đã nạp " + added + " lớp Nghiệm thu & Hoàn thiện mặt bằng (bật/tắt riêng từng lớp)!");
+    } else {
+      showToast("Bộ 7 lớp Nghiệm thu mặt bằng đã có sẵn trong danh sách lớp.");
+    }
+  }
+
+  function compressImageFileToDataUrl(file, maxDim, quality) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("Không đọc được file ảnh"));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error("Ảnh không hợp lệ"));
+        img.onload = () => {
+          const lim = maxDim || 900;
+          let w = img.naturalWidth || img.width || lim;
+          let h = img.naturalHeight || img.height || lim;
+          if (w > lim || h > lim) {
+            if (w >= h) { h = Math.round((h * lim) / w); w = lim; }
+            else { w = Math.round((w * lim) / h); h = lim; }
+          }
+          const cv = document.createElement("canvas");
+          cv.width = Math.max(1, w);
+          cv.height = Math.max(1, h);
+          const ctx = cv.getContext("2d");
+          ctx.drawImage(img, 0, 0, cv.width, cv.height);
+          resolve(cv.toDataURL("image/jpeg", quality || 0.72));
+        };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function openPhotoViewer(dataUrl, title, caption) {
+    if (!dataUrl) return;
+    if ($("photoViewerTitle")) $("photoViewerTitle").textContent = title || "📷 Ảnh hiện trường";
+    if ($("photoViewerImg")) $("photoViewerImg").src = dataUrl;
+    if ($("photoViewerCaption")) $("photoViewerCaption").textContent = caption || "";
+    openModal("modalPhotoViewer");
+  }
+
+  function renderInlinePhotoThumbs() {
+    const wrap = $("inlineNotePhotoThumbs");
+    if (!wrap) return;
+    if (!pendingInlinePhotos.length) {
+      wrap.innerHTML = "";
+      return;
+    }
+    wrap.innerHTML = pendingInlinePhotos.map((ph, idx) =>
+      '<div class="inline-photo-thumb">' +
+        '<img src="' + ph.dataUrl + '" alt="Ảnh lỗi ' + (idx + 1) + '" data-view-ph="' + idx + '">' +
+        '<button type="button" class="inline-photo-del" data-del-ph="' + idx + '" title="Gỡ ảnh">✕</button>' +
+      '</div>'
+    ).join("");
+    wrap.querySelectorAll("[data-view-ph]").forEach((imgEl) => {
+      imgEl.addEventListener("click", () => {
+        const ph = pendingInlinePhotos[parseInt(imgEl.dataset.viewPh, 10)];
+        if (ph) openPhotoViewer(ph.dataUrl, "📷 Ảnh hiện trường", ($("inlineNoteInput").value || "").trim());
+      });
+    });
+    wrap.querySelectorAll("[data-del-ph]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const i = parseInt(btn.dataset.delPh, 10);
+        if (!isNaN(i)) {
+          pendingInlinePhotos.splice(i, 1);
+          renderInlinePhotoThumbs();
+        }
+      });
+    });
+  }
+
   function openInlineNoteEditor(worldPt, existingPin) {
     const ed = $("inlineNoteEditor");
     const stage = $("stage");
@@ -2037,19 +2163,27 @@
       worldPt: { x: worldPt.x, y: worldPt.y },
       editPinId: existingPin ? existingPin.id : null
     };
+    pendingInlinePhotos = (existingPin && Array.isArray(existingPin.photos))
+      ? existingPin.photos.map((p) => ({ ...p }))
+      : [];
     const lay = getLayer(existingPin ? existingPin.layerId : state.activeLayerId);
-    $("inlineNoteTitle").textContent = (existingPin ? "✏️ Sửa ghi chú" : "⌨️ Ghi chú trực tiếp") + (lay ? (" · " + lay.name) : "");
+    $("inlineNoteTitle").textContent = (existingPin ? "✏️ Sửa điểm kiểm tra" : "📷 Ghi chú / Điểm lỗi") + (lay ? (" · " + lay.name) : "");
     const sizeVal = (existingPin && existingPin.fontSize) ? existingPin.fontSize : (state.inkTextSize || "md");
     $("inlineNoteSize").value = sizeVal;
+    const isQcLay = !!(lay && String(lay.id || "").startsWith("qc_"));
+    const stVal = (existingPin && existingPin.status) ? existingPin.status : (isQcLay ? "open" : "info");
+    if ($("inlineNoteStatus")) $("inlineNoteStatus").value = stVal;
     const inp = $("inlineNoteInput");
     inp.value = existingPin ? String(existingPin.text || "") : "";
+    if ($("inlineNotePhotoInput")) $("inlineNotePhotoInput").value = "";
+    renderInlinePhotoThumbs();
     $("btnInlineNoteDel").style.display = existingPin ? "inline-flex" : "none";
-    $("btnInlineNoteSave").textContent = existingPin ? "✓ Lưu sửa" : "✓ Đặt chữ";
+    $("btnInlineNoteSave").textContent = existingPin ? "✓ Lưu sửa" : "✓ Lưu điểm";
 
     const spt = worldToScreen(worldPt.x, worldPt.y);
     const rect = stage.getBoundingClientRect();
-    const edW = Math.min(268, Math.max(200, rect.width - 24));
-    const edH = 152;
+    const edW = Math.min(286, Math.max(220, rect.width - 20));
+    const edH = 220;
     const left = Math.max(10, Math.min(rect.width - edW - 10, spt.x + 10));
     const top = Math.max(10, Math.min(rect.height - edH - 56, spt.y - 24));
     ed.style.left = left.toFixed(0) + "px";
@@ -2062,30 +2196,37 @@
     const ed = $("inlineNoteEditor");
     if (ed) ed.classList.remove("is-open");
     pendingInlineNote = null;
+    pendingInlinePhotos = [];
   }
 
   function commitInlineNoteEditor() {
     if (!pendingInlineNote) return;
-    const txt = ($("inlineNoteInput").value || "").trim();
+    let txt = ($("inlineNoteInput").value || "").trim();
     const sizeVal = $("inlineNoteSize").value || "md";
+    const statusVal = ($("inlineNoteStatus") && $("inlineNoteStatus").value) || "info";
     state.inkTextSize = (sizeVal === "sm" || sizeVal === "lg") ? sizeVal : "md";
     if ($("inkTextSizeSelect")) $("inkTextSizeSelect").value = state.inkTextSize;
+    if (!txt && pendingInlinePhotos.length > 0) txt = "Lỗi hiện trường";
     if (pendingInlineNote.editPinId) {
       const pin = state.pins.find((p) => p.id === pendingInlineNote.editPinId);
       if (pin) {
         pushHistory();
-        if (!txt) {
+        if (!txt && pendingInlinePhotos.length === 0) {
           state.pins = state.pins.filter((p) => p.id !== pin.id);
           if (selectedType === "pin" && selectedId === pin.id) { selectedId = null; selectedType = null; }
-          showToast("Đã xóa ghi chú");
+          showToast("Đã xóa điểm ghi chú");
         } else {
           pin.text = txt;
           pin.fontSize = state.inkTextSize;
-          showToast("Đã cập nhật ghi chú");
+          pin.status = statusVal;
+          pin.photos = pendingInlinePhotos.map((p) => ({ ...p }));
+          pin.updatedAt = Date.now();
+          showToast("Đã cập nhật điểm kiểm tra" + (pin.photos.length ? (" (" + pin.photos.length + " ảnh)") : ""));
         }
         updateSelectionBar(); renderUiSvg(); renderColorRow(); markDirty(true);
+        if ($("modalQcGallery") && $("modalQcGallery").classList.contains("is-open")) renderQcGallery();
       }
-    } else if (txt) {
+    } else if (txt || pendingInlinePhotos.length > 0) {
       pushHistory();
       const pLay = getLayer(state.activeLayerId);
       if (pLay && !pLay.visible) pLay.visible = true;
@@ -2095,12 +2236,184 @@
         x: pendingInlineNote.worldPt.x,
         y: pendingInlineNote.worldPt.y,
         text: txt,
-        fontSize: state.inkTextSize
+        fontSize: state.inkTextSize,
+        status: statusVal,
+        photos: pendingInlinePhotos.map((p) => ({ ...p })),
+        updatedAt: Date.now()
       });
       renderUiSvg(); renderColorRow(); markDirty(true);
-      showToast("Đã đặt ghi chú trực tiếp trên bản vẽ");
+      showToast("Đã lưu điểm trên bản vẽ" + (pendingInlinePhotos.length ? (" kèm " + pendingInlinePhotos.length + " ảnh") : ""));
     }
     closeInlineNoteEditor();
+  }
+
+  function jumpToPin(pin) {
+    if (!pin) return;
+    const lay = getLayer(pin.layerId);
+    if (lay && !lay.visible) lay.visible = true;
+    state.activeLayerId = pin.layerId;
+    selectedType = "pin";
+    selectedId = pin.id;
+    const stage = $("stage");
+    const rect = stage ? stage.getBoundingClientRect() : { width: 800, height: 600 };
+    state.view.zoom = Math.max(state.view.zoom || 1, 1.4);
+    state.view.panX = rect.width * 0.5 - pin.x * state.view.zoom;
+    state.view.panY = rect.height * 0.5 - pin.y * state.view.zoom;
+    closeModal("modalQcGallery");
+    switchTab("draw");
+    applyViewTransform();
+    renderAll();
+    updateSelectionBar();
+    showToast("Đã nhảy tới: " + String(pin.text || "").split(/\r?\n/)[0].slice(0, 40));
+  }
+
+  function qcStatusLabel(st) {
+    if (st === "open") return "🔴 Cần xử lý";
+    if (st === "fixing") return "🟡 Đang khắc phục";
+    if (st === "done") return "🟢 Đã đạt NT";
+    return "📌 Ghi chú";
+  }
+
+  function renderQcGallery() {
+    const laySel = $("qcLayerFilter");
+    const stSel = $("qcStatusFilter");
+    const kpiBox = $("qcKpiStrip");
+    const listBox = $("qcGalleryList");
+    if (!listBox || !kpiBox) return;
+    const curLayVal = (laySel && laySel.value) || "all";
+    if (laySel) {
+      laySel.innerHTML = '<option value="all">Tất cả lớp công việc (' + state.layers.length + ')</option>' +
+        state.layers.map((l) => {
+          const cnt = state.pins.filter((p) => p.layerId === l.id).length;
+          return '<option value="' + escapeHtml(l.id) + '">' + escapeHtml(l.name) + ' (' + cnt + ')</option>';
+        }).join("");
+      laySel.value = curLayVal;
+    }
+    const fLay = (laySel && laySel.value) || "all";
+    const fSt = (stSel && stSel.value) || "all";
+    const allPins = state.pins || [];
+    const openCnt = allPins.filter((p) => p.status === "open").length;
+    const fixCnt = allPins.filter((p) => p.status === "fixing").length;
+    const doneCnt = allPins.filter((p) => p.status === "done").length;
+    const photoTotal = allPins.reduce((acc, p) => acc + (Array.isArray(p.photos) ? p.photos.length : 0), 0);
+
+    kpiBox.innerHTML =
+      '<div class="kpi-card"><span class="kpi-label">Tổng điểm</span><span class="kpi-val">' + allPins.length + '</span><span class="kpi-sub">Trên bản vẽ</span></div>' +
+      '<div class="kpi-card"><span class="kpi-label">🔴 Cần xử lý</span><span class="kpi-val kpi-bad">' + openCnt + '</span><span class="kpi-sub">Lỗi tồn đọng</span></div>' +
+      '<div class="kpi-card"><span class="kpi-label">🟡 Đang sửa</span><span class="kpi-val kpi-warn">' + fixCnt + '</span><span class="kpi-sub">Đang khắc phục</span></div>' +
+      '<div class="kpi-card"><span class="kpi-label">🟢 Đã đạt NT</span><span class="kpi-val kpi-good">' + doneCnt + '</span><span class="kpi-sub">Đã nghiệm thu</span></div>' +
+      '<div class="kpi-card"><span class="kpi-label">📷 Ảnh chụp</span><span class="kpi-val kpi-ok">' + photoTotal + '</span><span class="kpi-sub">Ảnh hiện trường</span></div>';
+
+    let items = allPins.slice();
+    if (fLay !== "all") items = items.filter((p) => p.layerId === fLay);
+    if (fSt === "photos") items = items.filter((p) => Array.isArray(p.photos) && p.photos.length > 0);
+    else if (fSt !== "all") items = items.filter((p) => (p.status || "info") === fSt);
+    items.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+
+    if (!items.length) {
+      listBox.innerHTML =
+        '<div class="empty-panel-state">' +
+          '<strong>Chưa có điểm kiểm tra / lỗi nào khớp bộ lọc</strong>' +
+          '<span>Bấm <b>✅ Nạp 7 lớp Nghiệm thu</b>, chọn lớp công việc cần kiểm tra trên thanh đáy, dùng <b>📝 Ghim chữ</b> (hoặc <b>✍️ Viết tay → ⌨️ Bàn phím</b>) chạm trực tiếp lên vị trí lỗi trên bản vẽ để ghi chú &amp; chụp ảnh điện thoại.</span>' +
+        '</div>';
+      return;
+    }
+
+    listBox.innerHTML = items.map((p) => {
+      const lay = getLayer(p.layerId);
+      const col = lay ? lay.color : "#38bdf8";
+      const photos = Array.isArray(p.photos) ? p.photos : [];
+      return '<div class="qc-card" style="border-left-color:' + escapeHtml(col) + ';">' +
+        '<div class="qc-card-head">' +
+          '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+            '<span class="doc-badge" style="border-color:' + escapeHtml(col) + ';color:#f8fafc;">' +
+              '<span class="swatch-dot" style="display:inline-block;width:8px;height:8px;margin-right:4px;vertical-align:middle;background:' + escapeHtml(col) + ';"></span>' +
+              escapeHtml(lay ? lay.name : "Không rõ lớp") + '</span>' +
+            '<select data-qc-st="' + escapeHtml(p.id) + '" style="padding:2px 6px;font-size:11px;">' +
+              '<option value="open"' + (p.status === "open" ? " selected" : "") + '>🔴 Cần xử lý</option>' +
+              '<option value="fixing"' + (p.status === "fixing" ? " selected" : "") + '>🟡 Đang khắc phục</option>' +
+              '<option value="done"' + (p.status === "done" ? " selected" : "") + '>🟢 Đã đạt NT</option>' +
+              '<option value="info"' + ((!p.status || p.status === "info") ? " selected" : "") + '>📌 Ghi chú thường</option>' +
+            '</select>' +
+          '</div>' +
+          '<div style="display:flex;gap:5px;">' +
+            '<button type="button" data-qc-jump="' + escapeHtml(p.id) + '" style="padding:3px 7px;font-size:11px;">🎯 Tới vị trí</button>' +
+            '<button type="button" data-qc-edit="' + escapeHtml(p.id) + '" style="padding:3px 7px;font-size:11px;">📷 Sửa/Ảnh</button>' +
+            '<button type="button" class="btn-danger" data-qc-del="' + escapeHtml(p.id) + '" style="padding:3px 7px;font-size:11px;">🗑️</button>' +
+          '</div>' +
+        '</div>' +
+        '<div style="font-size:12.5px;color:#f8fafc;white-space:pre-line;">' + escapeHtml(p.text || "") + '</div>' +
+        (photos.length ? '<div class="qc-thumbs">' + photos.map((ph, idx) => '<img src="' + ph.dataUrl + '" alt="Ảnh ' + (idx + 1) + '" data-qc-zoom="' + escapeHtml(p.id) + ':' + idx + '">').join("") + '</div>' : "") +
+      '</div>';
+    }).join("");
+
+    listBox.querySelectorAll("[data-qc-st]").forEach((sel) => {
+      sel.addEventListener("change", () => {
+        const pin = state.pins.find((x) => x.id === sel.dataset.qcSt);
+        if (!pin) return;
+        pushHistory();
+        pin.status = sel.value;
+        pin.updatedAt = Date.now();
+        renderUiSvg(); markDirty(true); renderQcGallery();
+      });
+    });
+    listBox.querySelectorAll("[data-qc-jump]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const pin = state.pins.find((x) => x.id === btn.dataset.qcJump);
+        if (pin) jumpToPin(pin);
+      });
+    });
+    listBox.querySelectorAll("[data-qc-edit]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const pin = state.pins.find((x) => x.id === btn.dataset.qcEdit);
+        if (!pin) return;
+        jumpToPin(pin);
+        setTimeout(() => openInlineNoteEditor({ x: pin.x, y: pin.y }, pin), 60);
+      });
+    });
+    listBox.querySelectorAll("[data-qc-del]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (!window.confirm("Xóa điểm kiểm tra này?")) return;
+        pushHistory();
+        state.pins = state.pins.filter((x) => x.id !== btn.dataset.qcDel);
+        renderUiSvg(); renderColorRow(); markDirty(true); renderQcGallery();
+      });
+    });
+    listBox.querySelectorAll("[data-qc-zoom]").forEach((imgEl) => {
+      imgEl.addEventListener("click", () => {
+        const [pid, idxStr] = String(imgEl.dataset.qcZoom || "").split(":");
+        const pin = state.pins.find((x) => x.id === pid);
+        const ph = pin && Array.isArray(pin.photos) ? pin.photos[parseInt(idxStr, 10)] : null;
+        if (ph) {
+          const lay = getLayer(pin.layerId);
+          openPhotoViewer(ph.dataUrl, "📷 " + (lay ? lay.name : "Ảnh hiện trường"), pin.text);
+        }
+      });
+    });
+  }
+
+  function buildQcZaloReport() {
+    const pins = state.pins || [];
+    const openCnt = pins.filter((p) => p.status === "open").length;
+    const fixCnt = pins.filter((p) => p.status === "fixing").length;
+    const doneCnt = pins.filter((p) => p.status === "done").length;
+    const photoCnt = pins.reduce((s, p) => s + (Array.isArray(p.photos) ? p.photos.length : 0), 0);
+    const lines = [
+      "📷 BÁO CÁO KIỂM TRA NGHIỆM THU MẶT BẰNG — " + formatViDate(todayIsoDate()),
+      state.pdfName ? ("📄 Bản vẽ: " + state.pdfName) : "📄 Mặt bằng kết cấu móng Horizon",
+      "📊 Tổng: " + pins.length + " điểm (🔴 " + openCnt + " cần xử lý | 🟡 " + fixCnt + " đang sửa | 🟢 " + doneCnt + " đạt NT | 📷 " + photoCnt + " ảnh)",
+      "--------------------------------"
+    ];
+    for (const l of state.layers) {
+      const lp = pins.filter((p) => p.layerId === l.id);
+      if (!lp.length) continue;
+      lines.push("▪ " + l.name.toUpperCase() + " (" + lp.length + " điểm):");
+      for (const p of lp) {
+        const pc = Array.isArray(p.photos) ? p.photos.length : 0;
+        lines.push("  • " + qcStatusLabel(p.status) + ": " + String(p.text || "").replace(/\r?\n/g, " / ") + (pc ? (" [📷 " + pc + " ảnh]") : ""));
+      }
+    }
+    return lines.join("\n");
   }
 
   function setTool(tool) {
@@ -2724,7 +3037,10 @@
     out.pins = Array.isArray(obj.pins) ? obj.pins.filter((p) => p && typeof p.x === "number" && typeof p.y === "number").map((p) => ({
       ...p,
       text: String(p.text || ""),
-      fontSize: (p.fontSize === "sm" || p.fontSize === "lg") ? p.fontSize : "md"
+      fontSize: (p.fontSize === "sm" || p.fontSize === "lg") ? p.fontSize : "md",
+      status: (p.status === "open" || p.status === "fixing" || p.status === "done") ? p.status : "info",
+      photos: Array.isArray(p.photos) ? p.photos.filter((ph) => ph && typeof ph.dataUrl === "string").slice(0, 4) : [],
+      updatedAt: Number(p.updatedAt) || Date.now()
     })) : [];
     out.progressTasks = Array.isArray(obj.progressTasks) ? obj.progressTasks.filter((t) => t && typeof t === "object").map((t, idx) => ({
       id: t.id ? String(t.id) : ("pt_" + Date.now() + "_" + idx),
@@ -6469,6 +6785,32 @@
       }
     });
     $("btnNotes").addEventListener("click", () => openNotesModal(null));
+    if ($("btnQcGallery")) $("btnQcGallery").addEventListener("click", () => { renderQcGallery(); openModal("modalQcGallery"); });
+    if ($("btnQcLoadLayersInModal")) $("btnQcLoadLayersInModal").addEventListener("click", loadQcInspectionLayers);
+    if ($("qcLayerFilter")) $("qcLayerFilter").addEventListener("change", renderQcGallery);
+    if ($("qcStatusFilter")) $("qcStatusFilter").addEventListener("change", renderQcGallery);
+    if ($("btnQcCopyZalo")) $("btnQcCopyZalo").addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(buildQcZaloReport()); showToast("Đã copy báo cáo nghiệm thu Zalo!"); }
+      catch (_) { showToast("Không copy tự động được — hãy kiểm tra quyền clipboard"); }
+    });
+    if ($("inlineNotePhotoInput")) $("inlineNotePhotoInput").addEventListener("change", async (e) => {
+      const files = Array.from(e.target.files || []);
+      if (!files.length) return;
+      for (const f of files) {
+        if (pendingInlinePhotos.length >= 4) { showToast("Tối đa 4 ảnh cho mỗi điểm kiểm tra"); break; }
+        try {
+          const dataUrl = await compressImageFileToDataUrl(f, 900, 0.72);
+          pendingInlinePhotos.push({ id: "ph_" + Date.now() + "_" + Math.random().toString(36).slice(2, 5), dataUrl, takenAt: Date.now() });
+        } catch (err) {
+          showToast("Không thể nén ảnh: " + err.message);
+        }
+      }
+      if ($("inlineNoteStatus") && $("inlineNoteStatus").value === "info" && pendingInlinePhotos.length > 0) {
+        $("inlineNoteStatus").value = "open";
+      }
+      e.target.value = "";
+      renderInlinePhotoThumbs();
+    });
     $("btnSpen").addEventListener("click", () => { updateSpenUiFromState(); openModal("modalSpen"); });
     $("btnSearchToggle").addEventListener("click", () => {
       const open = $("searchBar").classList.toggle("is-open");
@@ -6672,6 +7014,7 @@
     $("selBlendMode").addEventListener("change", (e) => { state.blendMode = e.target.value; renderOverlaySvg(); markDirty(true); });
     $("btnShowAllLayersInModal").addEventListener("click", showAllLayers);
     $("btnAddLayerInModal").addEventListener("click", () => { addNewLayer(); renderLayerManager(); });
+    if ($("btnLoadQcLayers")) $("btnLoadQcLayers").addEventListener("click", loadQcInspectionLayers);
 
     // Notes Zalo copy
     $("btnCopyZalo").addEventListener("click", async () => {
@@ -6965,10 +7308,13 @@
 
   // Expose safe read/debug API for automated QA agents
   window.__HORIZON_DEBUG__ = {
-    version: "2.0.16",
+    version: "2.0.17",
     LABOR_NORM_REFS,
     HORIZON_BB3012_TASKS,
+    QC_INSPECTION_LAYERS,
     loadHorizonMeetingPlan,
+    loadQcInspectionLayers,
+    renderQcGallery,
     setInkMode,
     openInlineNoteEditor,
     closeInlineNoteEditor,

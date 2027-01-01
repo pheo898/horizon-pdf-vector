@@ -7,7 +7,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#0f172a">
 <title>Horizon PDF Vector — Đa Lớp &amp; S Pen</title>
-<link rel="stylesheet" href="./styles.css?v=2.0.16">
+<link rel="stylesheet" href="./styles.css?v=2.0.17">
 </head>
 <body>
 
@@ -41,6 +41,7 @@
     </button>
     <button id="btnDrawExport" type="button" title="Xuất file PDF hoặc in bản vẽ hiện tại (Ctrl+P)">🖨️ In / PDF</button>
     <button id="btnNotes" type="button" title="Ghi chú theo màu">📋 Ghi chú</button>
+    <button id="btnQcGallery" type="button" title="Kiểm tra nghiệm thu mặt bằng &amp; ảnh chụp lỗi hiện trường">📷 Nghiệm thu</button>
     <button id="btnSpen" type="button" title="Cài đặt bút S Pen">
       <span class="status-dot dot-auto" id="spenDot"></span>
       <span id="spenBtnLabel">✒️ Tự động</span>
@@ -165,20 +166,31 @@
     </div>
 
     <!-- On-Canvas Direct Keyboard Note Editor (default display:none) -->
-    <div id="inlineNoteEditor" role="dialog" aria-label="Gõ ghi chú trực tiếp trên bản vẽ">
+    <div id="inlineNoteEditor" role="dialog" aria-label="Gõ ghi chú &amp; chụp ảnh lỗi trực tiếp trên bản vẽ">
       <div class="inline-note-head">
-        <strong id="inlineNoteTitle">⌨️ Ghi chú trực tiếp</strong>
+        <strong id="inlineNoteTitle">⌨️ Ghi chú / Nghiệm thu</strong>
         <select id="inlineNoteSize" aria-label="Cỡ chữ" style="padding:2px 6px;font-size:11px;">
           <option value="sm">Nhỏ</option>
           <option value="md" selected>Vừa</option>
           <option value="lg">Lớn</option>
         </select>
       </div>
-      <textarea id="inlineNoteInput" rows="2" placeholder="Gõ ghi chú trực tiếp (hỗ trợ nhiều dòng · Ctrl+Enter để đặt)..."></textarea>
+      <div class="inline-note-status-row">
+        <select id="inlineNoteStatus" aria-label="Trạng thái kiểm tra" style="flex:1;padding:4px 6px;font-size:11.5px;">
+          <option value="info">📌 Ghi chú thường</option>
+          <option value="open">🔴 Lỗi — Cần xử lý</option>
+          <option value="fixing">🟡 Đang khắc phục</option>
+          <option value="done">🟢 Đã đạt nghiệm thu</option>
+        </select>
+        <label for="inlineNotePhotoInput" class="inline-photo-btn" title="Chụp ảnh bằng camera điện thoại hoặc chọn từ thư viện">📷 Chụp / Ảnh</label>
+        <input type="file" id="inlineNotePhotoInput" accept="image/*" capture="environment" multiple style="display:none;">
+      </div>
+      <textarea id="inlineNoteInput" rows="2" placeholder="Gõ ghi chú lỗi / nghiệm thu (hỗ trợ nhiều dòng · Ctrl+Enter để lưu)..."></textarea>
+      <div id="inlineNotePhotoThumbs" class="inline-photo-thumbs"></div>
       <div class="inline-note-foot">
         <button id="btnInlineNoteDel" class="btn-danger" type="button" style="display:none;margin-right:auto;">🗑️ Xóa</button>
         <button id="btnInlineNoteCancel" type="button">Hủy</button>
-        <button id="btnInlineNoteSave" class="btn-primary" type="button">✓ Đặt chữ</button>
+        <button id="btnInlineNoteSave" class="btn-primary" type="button">✓ Lưu điểm</button>
       </div>
     </div>
 
@@ -357,9 +369,9 @@
         </div>
       </div>
       <div class="form-row">
-        <label style="display:flex;justify-content:space-between;align-items:center;">
-          <span>Danh sách lớp màu</span>
-          <span style="display:flex;gap:5px;align-items:center;"><button id="btnShowAllLayersInModal" type="button" style="padding:4px 8px;font-size:11px;">👁️ Hiện tất cả</button><button id="btnAddLayerInModal" class="btn-primary" type="button" style="padding:4px 8px;font-size:11px;">+ Thêm lớp</button></span>
+        <label style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+          <span>Danh sách lớp công việc / màu</span>
+          <span style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;"><button id="btnLoadQcLayers" type="button" style="padding:4px 8px;font-size:11px;" title="Nạp bộ 7 lớp Kiểm tra Nghiệm thu Mặt bằng (Thép chờ, Hố H1/H2, Nứt mạch ngừng, Cắt trám ty, Defect BT, Tháo CP, Vệ sinh)">✅ Nạp 7 lớp Nghiệm thu</button><button id="btnShowAllLayersInModal" type="button" style="padding:4px 8px;font-size:11px;">👁️ Hiện tất cả</button><button id="btnAddLayerInModal" class="btn-primary" type="button" style="padding:4px 8px;font-size:11px;">+ Thêm lớp</button></span>
         </label>
         <div id="layerMgrList" style="display:flex;flex-direction:column;gap:8px;"></div>
       </div>
@@ -389,7 +401,7 @@
 <div id="modalSave" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="modalSaveTitle">
   <div class="modal-card">
     <div class="modal-head">
-      <h3 id="modalSaveTitle">💾 Lưu &amp; Mở lại dự án (3 tầng) <small style="color:#38bdf8;font-weight:500;font-size:11px;">v2.0.16</small></h3>
+      <h3 id="modalSaveTitle">💾 Lưu &amp; Mở lại dự án (3 tầng) <small style="color:#38bdf8;font-weight:500;font-size:11px;">v2.0.17</small></h3>
       <button class="modal-close" data-close="modalSave" type="button">✕</button>
     </div>
     <div class="modal-body">
@@ -974,6 +986,52 @@
   </div>
 </div>
 
+<!-- Site Inspection & Defect Photo Gallery Modal (v2.0.17) -->
+<div id="modalQcGallery" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="modalQcTitle">
+  <div class="modal-card" style="max-width:720px;">
+    <div class="modal-head">
+      <h3 id="modalQcTitle">📷 Kiểm tra Nghiệm thu Mặt bằng &amp; Ảnh hiện trường</h3>
+      <button class="modal-close" data-close="modalQcGallery" type="button">✕</button>
+    </div>
+    <div class="modal-body">
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+        <button id="btnQcLoadLayersInModal" class="btn-primary" type="button" title="Nạp 7 lớp kiểm tra &amp; hoàn thiện mặt bằng có thể bật/tắt riêng từng lớp">✅ Nạp 7 lớp Nghiệm thu</button>
+        <select id="qcLayerFilter" aria-label="Lọc theo lớp công việc" style="flex:1;min-width:150px;"></select>
+        <select id="qcStatusFilter" aria-label="Lọc theo trạng thái lỗi">
+          <option value="all">Tất cả trạng thái</option>
+          <option value="open">🔴 Cần xử lý</option>
+          <option value="fixing">🟡 Đang khắc phục</option>
+          <option value="done">🟢 Đã đạt NT</option>
+          <option value="photos">📷 Chỉ điểm có ảnh</option>
+        </select>
+        <button id="btnQcCopyZalo" type="button">📋 Copy Zalo QC</button>
+      </div>
+      <div class="kpi-strip" id="qcKpiStrip"></div>
+      <div id="qcGalleryList" class="qc-list"></div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn-primary" data-close="modalQcGallery">Đóng</button>
+    </div>
+  </div>
+</div>
+
+<!-- Fullscreen Photo Lightbox Modal -->
+<div id="modalPhotoViewer" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="photoViewerTitle">
+  <div class="modal-card" style="max-width:860px;">
+    <div class="modal-head">
+      <h3 id="photoViewerTitle">📷 Ảnh hiện trường</h3>
+      <button class="modal-close" data-close="modalPhotoViewer" type="button">✕</button>
+    </div>
+    <div class="modal-body" style="align-items:center;">
+      <img id="photoViewerImg" alt="Ảnh lỗi hiện trường">
+      <div id="photoViewerCaption" style="font-size:12px;color:#cbd5e1;text-align:center;"></div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn-primary" data-close="modalPhotoViewer">Đóng</button>
+    </div>
+  </div>
+</div>
+
 <!-- Print Sheet Container (hidden on screen, shown only when printing Draw view) -->
 <div id="printSheet" aria-hidden="true">
   <img id="printSheetImg" alt="Bản in mặt bằng">
@@ -985,6 +1043,6 @@
 <!-- Toast Notification -->
 <div id="toast" role="status" aria-live="polite"></div>
 
-<script src="./app.js?v=2.0.16"></script>
+<script src="./app.js?v=2.0.17"></script>
 </body>
 </html>

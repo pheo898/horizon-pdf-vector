@@ -1609,6 +1609,112 @@ body.dark-cad #pdfHiResCanvas {
   color: #fecaca;
 }
 
+.inline-note-status-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.inline-photo-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: #0284c7;
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.inline-photo-btn:hover {
+  background: #0369a1;
+}
+.inline-photo-thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.inline-photo-thumbs:empty {
+  display: none;
+}
+.inline-photo-thumb {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid #475569;
+  background: #020617;
+}
+.inline-photo-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  cursor: zoom-in;
+  display: block;
+}
+.inline-photo-del {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 50%;
+  background: rgba(15, 23, 42, 0.86);
+  color: #f87171;
+  border: 1px solid #f87171;
+  font-size: 10px;
+  line-height: 1;
+}
+.qc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 52vh;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.qc-card {
+  background: rgba(15, 23, 42, 0.82);
+  border: 1px solid #334155;
+  border-left: 4px solid #38bdf8;
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.qc-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.qc-thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.qc-thumbs img {
+  width: 72px;
+  height: 72px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid #475569;
+  cursor: zoom-in;
+}
+#photoViewerImg {
+  max-width: 100%;
+  max-height: 68vh;
+  border-radius: 8px;
+  border: 1px solid #334155;
+  object-fit: contain;
+  display: block;
+}
+
 #printSheet {
   display: none;
 }
