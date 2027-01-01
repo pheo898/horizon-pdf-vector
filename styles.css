@@ -172,11 +172,80 @@ button:disabled {
   z-index: 30;
 }
 
+#topBar,
+#colorRow,
+#toolRow {
+  touch-action: pan-x;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.45) transparent;
+}
+
 #topBar::-webkit-scrollbar,
 #colorRow::-webkit-scrollbar,
 #toolRow::-webkit-scrollbar {
-  display: none;
+  height: 4px;
 }
+
+#topBar::-webkit-scrollbar-track,
+#colorRow::-webkit-scrollbar-track,
+#toolRow::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+#topBar::-webkit-scrollbar-thumb,
+#colorRow::-webkit-scrollbar-thumb,
+#toolRow::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.45);
+  border-radius: 999px;
+}
+
+/* === v2.0.26: Horizontal Scroll Wrapper & Edge Chevrons for Narrow Screens === */
+.hbar-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  flex: 0 0 auto;
+}
+
+.hbar-wrap > #topBar,
+.hbar-wrap > #colorRow,
+.hbar-wrap > #toolRow {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+}
+
+.hbar-arrow {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 35;
+  width: 24px;
+  height: 28px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  background: rgba(11, 18, 32, 0.92);
+  color: #38bdf8;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.55);
+  cursor: pointer;
+}
+
+.hbar-arrow.is-visible {
+  display: inline-flex;
+}
+
+.hbar-arrow-left { left: 2px; }
+.hbar-arrow-right { right: 2px; }
 
 .top-divider {
   width: 1px;
@@ -2503,4 +2572,116 @@ body.dark-cad #pdfHiResCanvas {
     margin-bottom: 16px;
     border: 1px solid #999;
   }
+}
+
+
+/* === v2.0.25: Staggered Multi-Batch Check-Out (Vào cùng giờ, Tan ca nhiều đợt) === */
+.ec-batches-box {
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid #334155;
+  border-radius: 10px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.ec-batches-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ec-batch-recon {
+  font-size: 11.5px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: rgba(30, 41, 59, 0.9);
+  border: 1px solid #334155;
+  color: #cbd5e1;
+}
+.ec-batch-recon.is-ok {
+  background: rgba(20, 83, 45, 0.35);
+  border-color: #16a34a;
+  color: #86efac;
+}
+.ec-batch-recon.is-warn {
+  background: rgba(120, 53, 15, 0.35);
+  border-color: #d97706;
+  color: #fde68a;
+}
+.ec-batch-recon.is-err {
+  background: rgba(127, 29, 29, 0.4);
+  border-color: #dc2626;
+  color: #fca5a5;
+}
+.ec-batch-row {
+  background: rgba(30, 41, 59, 0.72);
+  border: 1px solid #334155;
+  border-radius: 8px;
+  padding: 7px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ec-batch-row-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ec-batch-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.ec-batch-grid label {
+  display: block;
+  font-size: 10.5px;
+  color: #94a3b8;
+  margin-bottom: 2px;
+}
+.ec-batch-grid input {
+  width: 100%;
+  padding: 4px 6px;
+  font-size: 12px;
+  border-radius: 6px;
+  border: 1px solid #475569;
+  background: #0f172a;
+  color: #f8fafc;
+}
+.ec-batch-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 4px;
+}
+.ec-batch-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  background: rgba(30, 41, 59, 0.9);
+  border: 1px solid #475569;
+  color: #e2e8f0;
+}
+.ec-batch-tag img {
+  width: 22px;
+  height: 18px;
+  object-fit: cover;
+  border-radius: 3px;
+  cursor: pointer;
+  border: 1px solid #64748b;
+}
+@media (max-width: 640px) {
+  .ec-batch-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media print {
+  .hbar-arrow { display: none !important; }
 }
