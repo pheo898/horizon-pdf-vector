@@ -100,6 +100,9 @@
       pins: [],    // { id, layerId, x, y, text, fontSize }
       progressTasks: [], // { id, name, zone, layerId, team, status, progress, planQty, doneQty, unit, startDate, dueDate, note, updatedAt }
       laborLogs: [],     // { id, date, team, taskId, workName, workers, hoursPerWorker, wagePerDay, qtyDone, unit, normPerManDay, note, updatedAt }
+      workerDirectory: [], // { id, name, code, team, trade, wagePerDay, avatar, note, updatedAt }
+      attendanceDays: {},  // { "YYYY-MM-DD": { inPhoto, inTime, inTeam, inCrops:[], outPhoto, outTime, outTeam, outCrops:[], records:{} } }
+      monthlyPayrollAdj: {}, // { "YYYY-MM": { workerId: { advance: 0, bonusPenalty: 0, note: "" } } }
       view: { zoom: 0.25, panX: 0, panY: 0 },
       spen: {
         preset: "auto",       // 'auto' | 'spen' | 'touch_pc'
@@ -2131,16 +2134,28 @@
       wrap.innerHTML = "";
       return;
     }
-    wrap.innerHTML = pendingInlinePhotos.map((ph, idx) =>
-      '<div class="inline-photo-thumb">' +
+    wrap.innerHTML = pendingInlinePhotos.map((ph, idx) => {
+      const phase = ph.phase === "after" ? "after" : "before";
+      return '<div class="inline-photo-thumb">' +
         '<img src="' + ph.dataUrl + '" alt="Ảnh lỗi ' + (idx + 1) + '" data-view-ph="' + idx + '">' +
+        '<button type="button" class="inline-photo-tag ' + (phase === "after" ? "tag-after" : "tag-before") + '" data-tag-ph="' + idx + '" title="Bấm để đổi nhãn Ảnh Trước / Ảnh Sau xử lý">' + (phase === "after" ? "SAU" : "TRƯỚC") + '</button>' +
         '<button type="button" class="inline-photo-del" data-del-ph="' + idx + '" title="Gỡ ảnh">✕</button>' +
-      '</div>'
-    ).join("");
+      '</div>';
+    }).join("");
     wrap.querySelectorAll("[data-view-ph]").forEach((imgEl) => {
       imgEl.addEventListener("click", () => {
         const ph = pendingInlinePhotos[parseInt(imgEl.dataset.viewPh, 10)];
         if (ph) openPhotoViewer(ph.dataUrl, "📷 Ảnh hiện trường", ($("inlineNoteInput").value || "").trim());
+      });
+    });
+    wrap.querySelectorAll("[data-tag-ph]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const i = parseInt(btn.dataset.tagPh, 10);
+        if (!isNaN(i) && pendingInlinePhotos[i]) {
+          pendingInlinePhotos[i].phase = pendingInlinePhotos[i].phase === "after" ? "before" : "after";
+          renderInlinePhotoThumbs();
+        }
       });
     });
     wrap.querySelectorAll("[data-del-ph]").forEach((btn) => {
@@ -2230,8 +2245,10 @@
       pushHistory();
       const pLay = getLayer(state.activeLayerId);
       if (pLay && !pLay.visible) pLay.visible = true;
+      const autoQcCode = generateNextQcCode(state.activeLayerId);
       state.pins.push({
         id: "pin_" + Date.now(),
+        qcCode: autoQcCode,
         layerId: state.activeLayerId,
         x: pendingInlineNote.worldPt.x,
         y: pendingInlineNote.worldPt.y,
@@ -3074,9 +3091,85 @@
       qtyDone: Math.max(0, Number(l.qtyDone) || 0),
       unit: String(l.unit || "m²"),
       normPerManDay: Math.max(0, Number(l.normPerManDay) || 0),
+      costType: l.costType === "rework" ? "rework" : "production",
       note: String(l.note || ""),
       updatedAt: Number(l.updatedAt) || Date.now()
     })) : [];
+    out.workerDirectory = Array.isArray(obj.workerDirectory) ? obj.workerDirectory.filter((w) => w && typeof w === "object").map((w, idx) => ({
+      id: w.id ? String(w.id) : ("wk_" + Date.now() + "_" + idx),
+      name: String(w.name || "").trim() || ("Công nhân #" + (idx + 1)),
+      code: String(w.code || "").trim(),
+      team: String(w.team || "").trim(),
+      trade: String(w.trade || "").trim(),
+      wagePerDay: Math.max(0, Number(w.wagePerDay) || 450000),
+      avatar: typeof w.avatar === "string" ? w.avatar : "",
+      note: String(w.note || "").trim(),
+      updatedAt: Number(w.updatedAt) || Date.now()
+    })) : [];
+    out.attendanceDays = {};
+    if (obj.attendanceDays && typeof obj.attendanceDays === "object" && !Array.isArray(obj.attendanceDays)) {
+      Object.keys(obj.attendanceDays).forEach((dKey) => {
+        const d = obj.attendanceDays[dKey];
+        if (!d || typeof d !== "object") return;
+        const normCrops = (arr) => Array.isArray(arr) ? arr.filter((c) => c && typeof c === "object").map((c, ci) => ({
+          id: c.id ? String(c.id) : ("cr_" + Date.now() + "_" + ci),
+          box: c.box && typeof c.box === "object" ? { x: Number(c.box.x) || 0, y: Number(c.box.y) || 0, w: Number(c.box.w) || 0, h: Number(c.box.h) || 0 } : { x: 0, y: 0, w: 0, h: 0 },
+          thumb: typeof c.thumb === "string" ? c.thumb : "",
+          workerId: c.workerId ? String(c.workerId) : "",
+          label: String(c.label || "")
+        })) : [];
+        const recs = {};
+        if (d.records && typeof d.records === "object") {
+          Object.keys(d.records).forEach((wid) => {
+            const r = d.records[wid];
+            if (!r || typeof r !== "object") return;
+            recs[wid] = {
+              workerId: String(r.workerId || wid),
+              inTime: String(r.inTime || ""),
+              outTime: String(r.outTime || ""),
+              inCropThumb: typeof r.inCropThumb === "string" ? r.inCropThumb : "",
+              outCropThumb: typeof r.outCropThumb === "string" ? r.outCropThumb : "",
+              regHours: Math.max(0, Math.min(24, Number(r.regHours) || 0)),
+              otHours: Math.max(0, Math.min(16, Number(r.otHours) || 0)),
+              otMultiplier: Math.max(0, (r.otMultiplier !== undefined && r.otMultiplier !== "" && isFinite(Number(r.otMultiplier))) ? Number(r.otMultiplier) : 1.5),
+              status: String(r.status || "present"),
+              note: String(r.note || "")
+            };
+          });
+        }
+        out.attendanceDays[dKey] = {
+          inPhoto: typeof d.inPhoto === "string" ? d.inPhoto : "",
+          inTime: String(d.inTime || "07:00"),
+          inTeam: String(d.inTeam || ""),
+          inCrops: normCrops(d.inCrops),
+          outPhoto: typeof d.outPhoto === "string" ? d.outPhoto : "",
+          outTime: String(d.outTime || "17:00"),
+          outTeam: String(d.outTeam || ""),
+          outCrops: normCrops(d.outCrops),
+          locked: !!d.locked,
+          lockedBy: String(d.lockedBy || ""),
+          lockedAt: Number(d.lockedAt) || 0,
+          records: recs
+        };
+      });
+    }
+    out.monthlyPayrollAdj = {};
+    if (obj.monthlyPayrollAdj && typeof obj.monthlyPayrollAdj === "object" && !Array.isArray(obj.monthlyPayrollAdj)) {
+      Object.keys(obj.monthlyPayrollAdj).forEach((mk) => {
+        const mObj = obj.monthlyPayrollAdj[mk];
+        if (!mObj || typeof mObj !== "object") return;
+        out.monthlyPayrollAdj[mk] = {};
+        Object.keys(mObj).forEach((wid) => {
+          const a = mObj[wid];
+          if (!a || typeof a !== "object") return;
+          out.monthlyPayrollAdj[mk][wid] = {
+            advance: Math.max(0, Number(a.advance) || 0),
+            bonusPenalty: Number(a.bonusPenalty) || 0,
+            note: String(a.note || "")
+          };
+        });
+      });
+    }
     return { normalized: out, hasValidView };
   }
 
@@ -5636,6 +5729,1677 @@
     return { count: items.length, totalWorkers, totalManDays, totalPayManDays, totalOtHours, totalOtCost, totalCost, avgEff, goodCount, lowCount, teams, items };
   }
 
+
+  // =========================================================================
+  // 11B. WORKER DIRECTORY, PHOTO ATTENDANCE (GROUP CROP) & VISUAL BOARD (v2.0.18)
+  // =========================================================================
+  let wdPendingAvatar = "";
+  let paCurrentDate = "";
+  let paCurrentShift = "in"; // 'in' | 'out'
+  let paLoadedImage = null;
+  let paDragState = null; // { startX, startY, curX, curY } in normalized [0..1] image coords
+
+  function ensureAttendanceDay(dateStr) {
+    const dk = dateStr || laborSelectedDate || todayIsoDate();
+    if (!state.attendanceDays || typeof state.attendanceDays !== "object") state.attendanceDays = {};
+    if (!state.attendanceDays[dk]) {
+      state.attendanceDays[dk] = {
+        inPhoto: "", inTime: "07:00", inTeam: "", inCrops: [],
+        outPhoto: "", outTime: "17:00", outTeam: "", outCrops: [],
+        records: {}
+      };
+    }
+    const day = state.attendanceDays[dk];
+    if (!Array.isArray(day.inCrops)) day.inCrops = [];
+    if (!Array.isArray(day.outCrops)) day.outCrops = [];
+    if (!day.records || typeof day.records !== "object") day.records = {};
+    return day;
+  }
+
+  function parseTimeToMinutes(hhmm) {
+    if (!hhmm || typeof hhmm !== "string") return null;
+    const m = hhmm.trim().match(/^(\d{1,2}):(\d{2})$/);
+    if (!m) return null;
+    return Number(m[1]) * 60 + Number(m[2]);
+  }
+
+  function computeHoursFromInOut(inTime, outTime) {
+    const mIn = parseTimeToMinutes(inTime);
+    const mOut = parseTimeToMinutes(outTime);
+    if (mIn === null || mOut === null) return null;
+    let diff = mOut - mIn;
+    if (diff <= 0) diff += 24 * 60;
+    // Subtract 1h standard lunch break if shift spans >= 6 hours across midday
+    let workHours = diff / 60;
+    if (workHours >= 6) workHours -= 1;
+    workHours = Math.max(0.5, Math.round(workHours * 2) / 2);
+    const regHours = Math.min(8, workHours);
+    const otHours = Math.max(0, Math.round((workHours - 8) * 2) / 2);
+    return { regHours, otHours };
+  }
+
+  function calcWorkerDayPay(worker, rec) {
+    if (!rec || rec.status === "absent") {
+      return { regHours: 0, otHours: 0, otMult: 1.5, actualDays: 0, payDays: 0, payVnd: 0 };
+    }
+    const regHours = Math.max(0, Number(rec.regHours) || 0);
+    const otHours = Math.max(0, Number(rec.otHours) || 0);
+    const otMult = Math.max(0, (rec.otMultiplier !== undefined && rec.otMultiplier !== "" && isFinite(Number(rec.otMultiplier))) ? Number(rec.otMultiplier) : 1.5);
+    const actualDays = (regHours + otHours) / 8;
+    const payDays = (regHours + otHours * otMult) / 8;
+    const wage = Math.max(0, Number(worker && worker.wagePerDay) || 450000);
+    return { regHours, otHours, otMult, actualDays, payDays, payVnd: Math.round(payDays * wage) };
+  }
+
+  // --- Worker Directory Modal ---
+  function updateWdAvatarPreview(dataUrl) {
+    wdPendingAvatar = dataUrl || "";
+    const img = $("wdAvatarPreview");
+    const ph = $("wdAvatarPlaceholder");
+    const clr = $("btnWdAvatarClear");
+    if (wdPendingAvatar) {
+      if (img) { img.src = wdPendingAvatar; img.style.display = "block"; }
+      if (ph) ph.style.display = "none";
+      if (clr) clr.style.display = "inline-block";
+    } else {
+      if (img) { img.removeAttribute("src"); img.style.display = "none"; }
+      if (ph) ph.style.display = "flex";
+      if (clr) clr.style.display = "none";
+    }
+  }
+
+  function resetWorkerForm() {
+    if ($("wdEditId")) $("wdEditId").value = "";
+    if ($("wdNameInput")) $("wdNameInput").value = "";
+    if ($("wdCodeInput")) $("wdCodeInput").value = "";
+    if ($("wdTeamInput")) $("wdTeamInput").value = "";
+    if ($("wdTradeInput")) $("wdTradeInput").value = "";
+    if ($("wdWageInput")) $("wdWageInput").value = "450000";
+    if ($("wdNoteInput")) $("wdNoteInput").value = "";
+    if ($("wdAvatarInput")) $("wdAvatarInput").value = "";
+    updateWdAvatarPreview("");
+  }
+
+  function loadWorkerIntoForm(workerId) {
+    const w = (state.workerDirectory || []).find((x) => x.id === workerId);
+    if (!w) return;
+    if ($("wdEditId")) $("wdEditId").value = w.id;
+    if ($("wdNameInput")) $("wdNameInput").value = w.name || "";
+    if ($("wdCodeInput")) $("wdCodeInput").value = w.code || "";
+    if ($("wdTeamInput")) $("wdTeamInput").value = w.team || "";
+    if ($("wdTradeInput")) $("wdTradeInput").value = w.trade || "";
+    if ($("wdWageInput")) $("wdWageInput").value = String(w.wagePerDay || 450000);
+    if ($("wdNoteInput")) $("wdNoteInput").value = w.note || "";
+    updateWdAvatarPreview(w.avatar || "");
+    if ($("wdNameInput")) $("wdNameInput").focus();
+  }
+
+  function renderWorkerDirList() {
+    const list = $("wdList");
+    const badge = $("wdCountBadge");
+    if (!list) return;
+    if (!Array.isArray(state.workerDirectory)) state.workerDirectory = [];
+    const q = ($("wdSearchInput") ? $("wdSearchInput").value : "").trim().toLowerCase();
+    const filtered = state.workerDirectory.filter((w) => {
+      if (!q) return true;
+      const hay = [w.name, w.code, w.team, w.trade, w.note].join(" ").toLowerCase();
+      return hay.includes(q);
+    });
+    if (badge) badge.textContent = filtered.length + " / " + state.workerDirectory.length + " công nhân";
+    if (!filtered.length) {
+      list.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:18px;color:#94a3b8;font-size:12px;">Chưa có công nhân nào trong danh bạ. Nhập ở trên hoặc tách trực tiếp từ ảnh chụp cả tổ!</div>';
+      return;
+    }
+    list.innerHTML = filtered.map((w) => {
+      const avHtml = w.avatar
+        ? '<img class="att-avatar" src="' + w.avatar + '" data-wd-zoom="' + escapeHtml(w.id) + '" alt="' + escapeHtml(w.name) + '">'
+        : '<div class="att-avatar" style="cursor:default;">👷</div>';
+      return (
+        '<div class="wd-card">' +
+          avHtml +
+          '<div style="flex:1;min-width:0;">' +
+            '<div style="font-weight:600;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escapeHtml(w.name) + '</div>' +
+            '<div style="font-size:11px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' +
+              escapeHtml([w.team || "Chưa gán tổ", w.trade, w.code].filter(Boolean).join(" · ")) +
+            '</div>' +
+            '<div style="font-size:11px;color:#38bdf8;">' + formatVnd(w.wagePerDay || 450000) + '/công</div>' +
+          '</div>' +
+          '<div style="display:flex;flex-direction:column;gap:4px;">' +
+            '<button type="button" data-wd-edit="' + escapeHtml(w.id) + '" style="padding:3px 6px;font-size:11px;">✏️</button>' +
+            '<button type="button" class="btn-danger" data-wd-del="' + escapeHtml(w.id) + '" style="padding:3px 6px;font-size:11px;">✕</button>' +
+          '</div>' +
+        '</div>'
+      );
+    }).join("");
+
+    list.querySelectorAll("[data-wd-zoom]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const w = state.workerDirectory.find((x) => x.id === el.dataset.wdZoom);
+        if (w && w.avatar) openPhotoViewer(w.avatar, "👷 " + w.name, [w.team, w.trade, w.code].filter(Boolean).join(" · "));
+      });
+    });
+    list.querySelectorAll("[data-wd-edit]").forEach((btn) => {
+      btn.addEventListener("click", () => loadWorkerIntoForm(btn.dataset.wdEdit));
+    });
+    list.querySelectorAll("[data-wd-del]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const w = state.workerDirectory.find((x) => x.id === btn.dataset.wdDel);
+        if (!w) return;
+        if (!window.confirm("Xóa công nhân \"" + w.name + "\" khỏi danh bạ?")) return;
+        state.workerDirectory = state.workerDirectory.filter((x) => x.id !== w.id);
+        markDirty();
+        renderWorkerDirList();
+        if (currentTab === "labor") renderLaborView();
+        showToast("Đã xóa " + w.name + " khỏi danh bạ");
+      });
+    });
+  }
+
+  function openWorkerDirModal() {
+    if (!Array.isArray(state.workerDirectory)) state.workerDirectory = [];
+    resetWorkerForm();
+    renderWorkerDirList();
+    openModal("modalWorkerDir");
+  }
+
+  function saveWorkerFromForm() {
+    const name = ($("wdNameInput") ? $("wdNameInput").value : "").trim();
+    if (!name) {
+      showToast("Vui lòng nhập Họ và tên công nhân");
+      if ($("wdNameInput")) $("wdNameInput").focus();
+      return;
+    }
+    if (!Array.isArray(state.workerDirectory)) state.workerDirectory = [];
+    const editId = $("wdEditId") ? $("wdEditId").value.trim() : "";
+    const payload = {
+      id: editId || ("wk_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6)),
+      name,
+      code: ($("wdCodeInput") ? $("wdCodeInput").value : "").trim(),
+      team: ($("wdTeamInput") ? $("wdTeamInput").value : "").trim(),
+      trade: ($("wdTradeInput") ? $("wdTradeInput").value : "").trim(),
+      wagePerDay: Math.max(0, Number($("wdWageInput") ? $("wdWageInput").value : 450000) || 450000),
+      avatar: wdPendingAvatar || "",
+      note: ($("wdNoteInput") ? $("wdNoteInput").value : "").trim(),
+      updatedAt: Date.now()
+    };
+    const idx = state.workerDirectory.findIndex((x) => x.id === payload.id);
+    if (idx >= 0) state.workerDirectory[idx] = payload;
+    else state.workerDirectory.unshift(payload);
+    markDirty();
+    resetWorkerForm();
+    renderWorkerDirList();
+    if (currentTab === "labor") renderLaborView();
+    if ($("modalPhotoAttendance") && $("modalPhotoAttendance").classList.contains("is-open")) {
+      renderPaCropsList();
+    }
+    showToast(idx >= 0 ? ("Đã cập nhật " + name) : ("Đã thêm " + name + " vào danh bạ"));
+  }
+
+  function bulkImportWorkers() {
+    const raw = ($("wdBulkInput") ? $("wdBulkInput").value : "").trim();
+    if (!raw) { showToast("Chưa có dữ liệu danh sách để nhập"); return; }
+    if (!Array.isArray(state.workerDirectory)) state.workerDirectory = [];
+    const lines = raw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    let added = 0;
+    lines.forEach((line, idx) => {
+      const parts = line.split(/[|,\t]/).map((s) => s.trim());
+      const name = parts[0];
+      if (!name) return;
+      const team = parts[1] || "";
+      const trade = parts[2] || "";
+      const wage = Math.max(0, Number(String(parts[3] || "450000").replace(/[^\d]/g, "")) || 450000);
+      state.workerDirectory.push({
+        id: "wk_" + Date.now() + "_" + idx + "_" + Math.random().toString(36).slice(2, 5),
+        name, code: "", team, trade, wagePerDay: wage, avatar: "", note: "", updatedAt: Date.now()
+      });
+      added++;
+    });
+    if (added > 0) {
+      markDirty();
+      if ($("wdBulkInput")) $("wdBulkInput").value = "";
+      if ($("wdBulkWrap")) $("wdBulkWrap").style.display = "none";
+      renderWorkerDirList();
+      if (currentTab === "labor") renderLaborView();
+      showToast("Đã nhập nhanh " + added + " công nhân vào danh bạ!");
+    }
+  }
+
+  // --- Group Photo Attendance & Person Cropping Modal ---
+  function getActivePaShiftFields(day) {
+    return paCurrentShift === "out"
+      ? { photoKey: "outPhoto", timeKey: "outTime", teamKey: "outTeam", cropsKey: "outCrops", defaultTime: "17:00" }
+      : { photoKey: "inPhoto", timeKey: "inTime", teamKey: "inTeam", cropsKey: "inCrops", defaultTime: "07:00" };
+  }
+
+  function loadPaImageToCanvas(dataUrl) {
+    const cv = $("paCropCanvas");
+    const hint = $("paEmptyHint");
+    paLoadedImage = null;
+    if (!cv) return;
+    if (!dataUrl) {
+      cv.width = 1;
+      cv.height = 1;
+      cv.style.display = "none";
+      if (hint) hint.style.display = "flex";
+      return;
+    }
+    const img = new Image();
+    img.onload = () => {
+      paLoadedImage = img;
+      cv.width = img.naturalWidth || img.width || 800;
+      cv.height = img.naturalHeight || img.height || 600;
+      cv.style.display = "block";
+      if (hint) hint.style.display = "none";
+      drawPaCanvas();
+    };
+    img.src = dataUrl;
+  }
+
+  function drawPaCanvas() {
+    const cv = $("paCropCanvas");
+    if (!cv || !paLoadedImage) return;
+    const ctx = cv.getContext("2d");
+    const W = cv.width;
+    const H = cv.height;
+    ctx.clearRect(0, 0, W, H);
+    ctx.drawImage(paLoadedImage, 0, 0, W, H);
+
+    const day = ensureAttendanceDay(paCurrentDate);
+    const f = getActivePaShiftFields(day);
+    const crops = day[f.cropsKey] || [];
+    const lw = Math.max(2, Math.round(W / 320));
+    const fs = Math.max(13, Math.round(W / 44));
+
+    crops.forEach((cr, idx) => {
+      if (!cr.box) return;
+      const bx = cr.box.x * W;
+      const by = cr.box.y * H;
+      const bw = cr.box.w * W;
+      const bh = cr.box.h * H;
+      const wObj = cr.workerId ? (state.workerDirectory || []).find((x) => x.id === cr.workerId) : null;
+      const col = wObj ? "#22c55e" : "#f59e0b";
+      ctx.save();
+      ctx.strokeStyle = col;
+      ctx.lineWidth = lw;
+      ctx.strokeRect(bx, by, bw, bh);
+      const tagText = "#" + (idx + 1) + (wObj ? (" " + wObj.name.split(" ").slice(-2).join(" ")) : " ?");
+      ctx.font = "bold " + fs + "px sans-serif";
+      const tw = ctx.measureText(tagText).width + 10;
+      const th = fs + 8;
+      const ty = by > th + 2 ? (by - th) : by;
+      ctx.fillStyle = col;
+      ctx.fillRect(bx, ty, tw, th);
+      ctx.fillStyle = "#020617";
+      ctx.fillText(tagText, bx + 5, ty + fs + 1);
+      ctx.restore();
+    });
+
+    if (paDragState) {
+      const x1 = Math.min(paDragState.startX, paDragState.curX) * W;
+      const y1 = Math.min(paDragState.startY, paDragState.curY) * H;
+      const bw = Math.abs(paDragState.curX - paDragState.startX) * W;
+      const bh = Math.abs(paDragState.curY - paDragState.startY) * H;
+      ctx.save();
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = lw;
+      ctx.setLineDash([8, 5]);
+      ctx.strokeRect(x1, y1, bw, bh);
+      ctx.fillStyle = "rgba(56, 189, 248, 0.16)";
+      ctx.fillRect(x1, y1, bw, bh);
+      ctx.restore();
+    }
+  }
+
+  function cropRegionFromPaImage(normBox) {
+    if (!paLoadedImage) return "";
+    const W = paLoadedImage.naturalWidth || paLoadedImage.width;
+    const H = paLoadedImage.naturalHeight || paLoadedImage.height;
+    const sx = Math.max(0, Math.round(normBox.x * W));
+    const sy = Math.max(0, Math.round(normBox.y * H));
+    const sw = Math.max(12, Math.min(W - sx, Math.round(normBox.w * W)));
+    const sh = Math.max(12, Math.min(H - sy, Math.round(normBox.h * H)));
+    const maxThumb = 160;
+    const scale = Math.min(1, maxThumb / Math.max(sw, sh));
+    const dw = Math.max(16, Math.round(sw * scale));
+    const dh = Math.max(16, Math.round(sh * scale));
+    const c = document.createElement("canvas");
+    c.width = dw;
+    c.height = dh;
+    const ctx = c.getContext("2d");
+    ctx.drawImage(paLoadedImage, sx, sy, sw, sh, 0, 0, dw, dh);
+    return c.toDataURL("image/jpeg", 0.78);
+  }
+
+  function renderPaCropsList() {
+    const list = $("paCropsList");
+    const heading = $("paCropsHeading");
+    if (!list) return;
+    const day = ensureAttendanceDay(paCurrentDate);
+    const f = getActivePaShiftFields(day);
+    const crops = day[f.cropsKey] || [];
+    if (heading) {
+      const matched = crops.filter((c) => !!c.workerId).length;
+      heading.textContent = "👤 Công nhân đã tách (" + crops.length + " · đã ghép " + matched + ")";
+    }
+    if (!crops.length) {
+      list.innerHTML = '<div style="text-align:center;padding:18px;color:#94a3b8;font-size:12px;">Kéo khung trên ảnh cả tổ (hoặc bấm <b>✨ Tự tách khuôn mặt</b>) để trích xuất từng công nhân.</div>';
+      return;
+    }
+    const workers = state.workerDirectory || [];
+    list.innerHTML = crops.map((cr, idx) => {
+      const matchedWorker = cr.workerId ? workers.find((w) => w.id === cr.workerId) : null;
+      const opts = '<option value="">-- Chọn công nhân từ danh bạ --</option>' +
+        workers.map((w) => '<option value="' + escapeHtml(w.id) + '"' + (cr.workerId === w.id ? " selected" : "") + '>' +
+          escapeHtml(w.name + (w.team ? (" (" + w.team + ")") : "")) + '</option>').join("");
+      const dirAvatarHtml = matchedWorker && matchedWorker.avatar
+        ? '<img src="' + matchedWorker.avatar + '" data-pa-zoom-dir="' + escapeHtml(matchedWorker.id) + '" title="Ảnh danh bạ gốc" alt="Ảnh danh bạ">'
+        : '<div style="width:46px;height:46px;border-radius:6px;background:#1e293b;border:1px dashed #475569;display:flex;align-items:center;justify-content:center;font-size:16px;" title="Chưa có ảnh danh bạ">' + (matchedWorker ? "👷" : "?") + '</div>';
+      return (
+        '<div class="pa-crop-item' + (matchedWorker ? " is-matched" : "") + '">' +
+          '<div class="pa-crop-pair">' +
+            '<img src="' + cr.thumb + '" data-pa-zoom-crop="' + escapeHtml(cr.id) + '" title="Ảnh tách từ ảnh tổ #' + (idx + 1) + '" alt="Tách #' + (idx + 1) + '">' +
+            '<span style="color:#64748b;font-size:11px;">↔</span>' +
+            dirAvatarHtml +
+          '</div>' +
+          '<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:5px;">' +
+            '<div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">' +
+              '<strong style="font-size:11.5px;color:' + (matchedWorker ? "#4ade80" : "#fbbf24") + ';">#' + (idx + 1) + ' ' + (matchedWorker ? escapeHtml(matchedWorker.name) : "Chưa ghép tên") + '</strong>' +
+              '<button type="button" class="btn-danger" data-pa-del="' + escapeHtml(cr.id) + '" style="padding:2px 6px;font-size:10.5px;">✕</button>' +
+            '</div>' +
+            '<select data-pa-match="' + escapeHtml(cr.id) + '" style="width:100%;font-size:11.5px;padding:4px 6px;">' + opts + '</select>' +
+            (!matchedWorker
+              ? '<button type="button" data-pa-quick-add="' + escapeHtml(cr.id) + '" style="padding:3px 6px;font-size:11px;align-self:flex-start;">➕ Lưu người này vào Danh bạ</button>'
+              : '') +
+          '</div>' +
+        '</div>'
+      );
+    }).join("");
+
+    list.querySelectorAll("[data-pa-zoom-crop]").forEach((img) => {
+      img.addEventListener("click", () => {
+        const cr = crops.find((c) => c.id === img.dataset.paZoomCrop);
+        if (cr && cr.thumb) openPhotoViewer(cr.thumb, "📸 Ảnh tách từ ảnh tổ", paCurrentShift === "out" ? "Ca Tan ca" : "Ca Vào ca");
+      });
+    });
+    list.querySelectorAll("[data-pa-zoom-dir]").forEach((img) => {
+      img.addEventListener("click", () => {
+        const w = (state.workerDirectory || []).find((x) => x.id === img.dataset.paZoomDir);
+        if (w && w.avatar) openPhotoViewer(w.avatar, "👷 " + w.name, "Ảnh chân dung danh bạ");
+      });
+    });
+    list.querySelectorAll("[data-pa-match]").forEach((sel) => {
+      sel.addEventListener("change", () => {
+        const cr = crops.find((c) => c.id === sel.dataset.paMatch);
+        if (!cr) return;
+        cr.workerId = sel.value || "";
+        markDirty();
+        renderPaCropsList();
+        drawPaCanvas();
+      });
+    });
+    list.querySelectorAll("[data-pa-del]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        day[f.cropsKey] = crops.filter((c) => c.id !== btn.dataset.paDel);
+        markDirty();
+        renderPaCropsList();
+        drawPaCanvas();
+      });
+    });
+    list.querySelectorAll("[data-pa-quick-add]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const cr = crops.find((c) => c.id === btn.dataset.paQuickAdd);
+        if (!cr) return;
+        const name = window.prompt("Nhập Họ và tên công nhân mới (sẽ lấy ảnh tách này làm ảnh chân dung danh bạ):");
+        if (!name || !name.trim()) return;
+        const defaultTeam = ($("paTeamInput") ? $("paTeamInput").value.trim() : "") || "";
+        const nw = {
+          id: "wk_" + Date.now() + "_" + Math.random().toString(36).slice(2, 5),
+          name: name.trim(),
+          code: "",
+          team: defaultTeam,
+          trade: "",
+          wagePerDay: 450000,
+          avatar: cr.thumb || "",
+          note: "Tạo từ ảnh chấm công ngày " + paCurrentDate,
+          updatedAt: Date.now()
+        };
+        if (!Array.isArray(state.workerDirectory)) state.workerDirectory = [];
+        state.workerDirectory.unshift(nw);
+        cr.workerId = nw.id;
+        markDirty();
+        renderPaCropsList();
+        drawPaCanvas();
+        showToast("Đã thêm " + nw.name + " vào Danh bạ & ghép tự động!");
+      });
+    });
+  }
+
+  function setPaShift(shift) {
+    paCurrentShift = shift === "out" ? "out" : "in";
+    if ($("btnPaShiftIn")) $("btnPaShiftIn").classList.toggle("is-active", paCurrentShift === "in");
+    if ($("btnPaShiftOut")) $("btnPaShiftOut").classList.toggle("is-active", paCurrentShift === "out");
+    const day = ensureAttendanceDay(paCurrentDate);
+    const f = getActivePaShiftFields(day);
+    if ($("paTimeInput")) $("paTimeInput").value = day[f.timeKey] || f.defaultTime;
+    if ($("paTeamInput")) $("paTeamInput").value = day[f.teamKey] || "";
+    loadPaImageToCanvas(day[f.photoKey] || "");
+    renderPaCropsList();
+  }
+
+  function openPhotoAttendanceModal(shift, dateStr) {
+    paCurrentDate = dateStr || laborSelectedDate || todayIsoDate();
+    if ($("paDateInput")) $("paDateInput").value = paCurrentDate;
+    setPaShift(shift || "in");
+    openModal("modalPhotoAttendance");
+  }
+
+  async function handlePaPhotoUpload(file) {
+    if (!file) return;
+    try {
+      let dataUrl = await compressImageFileToDataUrl(file, 1280, 0.78);
+      if (!$("chkPaWatermark") || $("chkPaWatermark").checked) {
+        const wmShift = paCurrentShift === "out" ? "TAN CA" : "VÀO CA";
+        const wmTime = ($("paTimeInput") && $("paTimeInput").value) || (paCurrentShift === "out" ? "17:00" : "07:00");
+        const wmTeam = ($("paTeamInput") && $("paTeamInput").value.trim()) || "";
+        dataUrl = await stampWatermarkOnDataUrl(dataUrl, "HORIZON · " + paCurrentDate + " " + wmTime + " · " + wmShift + (wmTeam ? (" · " + wmTeam) : ""));
+      }
+      const day = ensureAttendanceDay(paCurrentDate);
+      const f = getActivePaShiftFields(day);
+      day[f.photoKey] = dataUrl;
+      day[f.timeKey] = ($("paTimeInput") && $("paTimeInput").value) || f.defaultTime;
+      day[f.teamKey] = ($("paTeamInput") && $("paTeamInput").value.trim()) || "";
+      markDirty();
+      loadPaImageToCanvas(dataUrl);
+      renderPaCropsList();
+      showToast("Đã tải ảnh " + (paCurrentShift === "out" ? "Tan ca" : "Vào ca") + " — kéo khung quanh từng người để tách!");
+    } catch (err) {
+      showToast("Không đọc được file ảnh: " + (err && err.message ? err.message : err));
+    }
+  }
+
+  async function autoDetectFacesInPaPhoto() {
+    if (!paLoadedImage) {
+      showToast("Hãy chụp hoặc tải ảnh cả tổ trước");
+      return;
+    }
+    if (typeof window.FaceDetector !== "function") {
+      showToast("Trình duyệt chưa bật FaceDetector — hãy kéo tay khung quanh từng công nhân trên ảnh!");
+      return;
+    }
+    try {
+      const detector = new window.FaceDetector({ fastMode: true, maxDetectedFaces: 30 });
+      const faces = await detector.detect(paLoadedImage);
+      if (!faces || !faces.length) {
+        showToast("Không nhận diện tự động được khuôn mặt (do mũ bảo hộ/góc xa) — hãy kéo khung thủ công!");
+        return;
+      }
+      const W = paLoadedImage.naturalWidth || paLoadedImage.width;
+      const H = paLoadedImage.naturalHeight || paLoadedImage.height;
+      const day = ensureAttendanceDay(paCurrentDate);
+      const f = getActivePaShiftFields(day);
+      let added = 0;
+      faces.forEach((fc, idx) => {
+        const bb = fc.boundingBox;
+        if (!bb) return;
+        const padX = bb.width * 0.25;
+        const padY = bb.height * 0.3;
+        const x = Math.max(0, (bb.x - padX) / W);
+        const y = Math.max(0, (bb.y - padY) / H);
+        const w = Math.min(1 - x, (bb.width + padX * 2) / W);
+        const h = Math.min(1 - y, (bb.height + padY * 2) / H);
+        const box = { x, y, w, h };
+        const thumb = cropRegionFromPaImage(box);
+        day[f.cropsKey].push({
+          id: "cr_" + Date.now() + "_" + idx,
+          box, thumb, workerId: "", label: ""
+        });
+        added++;
+      });
+      markDirty();
+      renderPaCropsList();
+      drawPaCanvas();
+      showToast("Đã tự động tách " + added + " khuôn mặt! Hãy chọn tên công nhân tương ứng.");
+    } catch (_) {
+      showToast("Tự tách khuôn mặt không khả dụng trên thiết bị này — hãy kéo tay khung quanh từng người!");
+    }
+  }
+
+  function applyPhotoAttendanceToDay() {
+    const day = ensureAttendanceDay(paCurrentDate);
+    const f = getActivePaShiftFields(day);
+    day[f.timeKey] = ($("paTimeInput") && $("paTimeInput").value) || f.defaultTime;
+    day[f.teamKey] = ($("paTeamInput") && $("paTeamInput").value.trim()) || "";
+
+    let applied = 0;
+    const applyShiftCrops = (crops, isOut, shiftTime) => {
+      (crops || []).forEach((cr) => {
+        if (!cr.workerId) return;
+        const existing = day.records[cr.workerId] || {
+          workerId: cr.workerId, inTime: "", outTime: "",
+          inCropThumb: "", outCropThumb: "",
+          regHours: 8, otHours: 0, otMultiplier: 1.5, status: "present", note: ""
+        };
+        if (isOut) {
+          existing.outTime = shiftTime || day.outTime || "17:00";
+          if (cr.thumb) existing.outCropThumb = cr.thumb;
+        } else {
+          existing.inTime = shiftTime || day.inTime || "07:00";
+          if (cr.thumb) existing.inCropThumb = cr.thumb;
+        }
+        existing.status = "present";
+        if (existing.inTime && existing.outTime) {
+          const calc = computeHoursFromInOut(existing.inTime, existing.outTime);
+          if (calc) {
+            existing.regHours = calc.regHours;
+            existing.otHours = calc.otHours;
+          }
+        } else if (!existing.regHours) {
+          existing.regHours = 8;
+        }
+        day.records[cr.workerId] = existing;
+        applied++;
+      });
+    };
+
+    applyShiftCrops(day.inCrops, false, day.inTime);
+    applyShiftCrops(day.outCrops, true, day.outTime);
+
+    laborSelectedDate = paCurrentDate;
+    markDirty();
+    closeModal("modalPhotoAttendance");
+    renderLaborView();
+    showToast(applied > 0
+      ? ("Đã cập nhật bảng chấm công ngày " + paCurrentDate + " (" + applied + " lượt ảnh đã ghép)!")
+      : "Đã lưu ảnh chụp cả tổ (chưa có khung nào được ghép tên công nhân)");
+  }
+
+  // --- Visual Detailed Attendance Board inside #viewLabor ---
+  function buildAttendanceZaloSummary(dateStr) {
+    const dk = dateStr || laborSelectedDate || todayIsoDate();
+    const day = ensureAttendanceDay(dk);
+    const workers = state.workerDirectory || [];
+    const lines = ["📋 BẢNG CHẤM CÔNG CHI TIẾT NGÀY " + dk];
+    if (state.pdfName) lines.push("📄 Dự án: " + state.pdfName);
+    lines.push("📷 Ảnh Vào ca: " + (day.inPhoto ? ("Có (" + (day.inTime || "07:00") + ")") : "Chưa chụp") +
+      " | Ảnh Tan ca: " + (day.outPhoto ? ("Có (" + (day.outTime || "17:00") + ")") : "Chưa chụp"));
+    lines.push("--------------------------------");
+    let presentCnt = 0, absentCnt = 0, totalPayDays = 0, totalOtH = 0, totalPay = 0;
+    workers.forEach((w, idx) => {
+      const rec = day.records[w.id];
+      if (!rec || rec.status === "absent") {
+        absentCnt++;
+        return;
+      }
+      presentCnt++;
+      const p = calcWorkerDayPay(w, rec);
+      totalPayDays += p.payDays;
+      totalOtH += p.otHours;
+      totalPay += p.payVnd;
+      const tStr = (rec.inTime || "--:--") + "–" + (rec.outTime || "--:--");
+      const otStr = p.otHours > 0 ? (" + " + formatNum(p.otHours, 1) + "h OT×" + p.otMult) : "";
+      lines.push((idx + 1) + ". " + w.name + (w.team ? (" [" + w.team + "]") : "") + ": " + tStr +
+        " | " + formatNum(p.regHours, 1) + "h" + otStr + " = " + formatNum(p.payDays, 2) + " công (" + formatVnd(p.payVnd) + ")");
+    });
+    lines.push("--------------------------------");
+    lines.push("✅ Có mặt: " + presentCnt + " | Vắng: " + absentCnt + " | Tổng công quy lương: " + formatNum(totalPayDays, 2) + " công" +
+      (totalOtH > 0 ? (" (gồm " + formatNum(totalOtH, 1) + "h OT)") : "") + " | Tổng tiền: " + formatVnd(totalPay));
+    return lines.join("\n");
+  }
+
+  function exportAttendanceCsv(dateStr) {
+    const dk = dateStr || laborSelectedDate || todayIsoDate();
+    const day = ensureAttendanceDay(dk);
+    const workers = state.workerDirectory || [];
+    if (!workers.length) { showToast("Danh bạ công nhân đang trống"); return; }
+    const esc = (v) => '"' + String(v === undefined || v === null ? "" : v).replace(/"/g, '""') + '"';
+    const header = ["Ngày", "Họ tên", "Mã CN", "Tổ đội", "Nghề", "Trạng thái", "Giờ vào", "Giờ ra", "Giờ thường", "Giờ OT", "Hệ số OT", "Công thực", "Công quy lương", "Đơn giá/công", "Thành tiền (đ)"];
+    const rows = [header.map(esc).join(",")];
+    workers.forEach((w) => {
+      const rec = day.records[w.id];
+      const isPresent = rec && rec.status !== "absent";
+      const p = calcWorkerDayPay(w, rec);
+      rows.push([
+        dk, w.name, w.code || "", w.team || "", w.trade || "",
+        isPresent ? "Có mặt" : "Vắng",
+        isPresent ? (rec.inTime || "") : "",
+        isPresent ? (rec.outTime || "") : "",
+        p.regHours, p.otHours, p.otMult,
+        p.actualDays.toFixed(2), p.payDays.toFixed(2),
+        w.wagePerDay || 450000, p.payVnd
+      ].map(esc).join(","));
+    });
+    const blob = new Blob(["\uFEFF" + rows.join("\n")], { type: "text/csv;charset=utf-8;" });
+    deliverFileToUser(blob, "Horizon_ChamCongChiTiet_" + dk + ".csv", "text/csv");
+  }
+
+  function pushAttendanceToLaborLog(dateStr) {
+    const dk = dateStr || laborSelectedDate || todayIsoDate();
+    const day = ensureAttendanceDay(dk);
+    const teamFilter = $("laborTeamFilter") ? $("laborTeamFilter").value : "all";
+    const workers = (state.workerDirectory || []).filter((w) => {
+      if (teamFilter === "all") return true;
+      return ((w.team && w.team.trim()) ? w.team.trim() : "Chưa rõ tổ đội") === teamFilter;
+    });
+    const present = workers.filter((w) => day.records[w.id] && day.records[w.id].status !== "absent");
+    if (!present.length) {
+      showToast("Chưa có công nhân nào được chấm Có mặt trong ngày " + dk);
+      return;
+    }
+    let sumRegH = 0, otWorkerCnt = 0, sumOtH = 0, sumOtMult = 0, sumWage = 0;
+    const teamSet = new Set();
+    present.forEach((w) => {
+      const r = day.records[w.id];
+      sumRegH += Math.max(0, Number(r.regHours) || 0);
+      if ((Number(r.otHours) || 0) > 0) {
+        otWorkerCnt++;
+        sumOtH += Number(r.otHours) || 0;
+        sumOtMult += Number(r.otMultiplier) || 1.5;
+      }
+      sumWage += Math.max(0, Number(w.wagePerDay) || 450000);
+      if (w.team) teamSet.add(w.team);
+    });
+    openLaborModal(null);
+    if ($("laborItemDateInput")) $("laborItemDateInput").value = dk;
+    if ($("laborTeamInput")) $("laborTeamInput").value = teamFilter !== "all" ? teamFilter : Array.from(teamSet).join(", ");
+    if ($("laborWorkersInput")) $("laborWorkersInput").value = String(present.length);
+    if ($("laborHoursInput")) $("laborHoursInput").value = String(Math.round((sumRegH / present.length) * 10) / 10);
+    if ($("laborOtWorkersInput")) $("laborOtWorkersInput").value = String(otWorkerCnt);
+    if ($("laborOtHoursInput")) $("laborOtHoursInput").value = otWorkerCnt > 0 ? String(Math.round((sumOtH / otWorkerCnt) * 10) / 10) : "0";
+    if ($("laborOtMultInput")) $("laborOtMultInput").value = otWorkerCnt > 0 ? String(Math.round((sumOtMult / otWorkerCnt) * 100) / 100) : "1.5";
+    if ($("laborWageInput")) $("laborWageInput").value = String(Math.round(sumWage / present.length));
+    if ($("laborNoteInput")) $("laborNoteInput").value = "Đẩy tự động từ bảng chấm công chi tiết (" + present.length + " CN: " + present.map((w) => w.name).join(", ") + ")";
+    updateLaborLivePreview();
+    showToast("Đã nạp " + present.length + " công nhân vào phiếu năng suất — hãy nhập khối lượng hoàn thành!");
+  }
+
+  function renderAttendanceBoard() {
+    const board = $("laborAttendanceBoard");
+    if (!board) return;
+    if (!Array.isArray(state.workerDirectory)) state.workerDirectory = [];
+    const dk = laborSelectedDate || todayIsoDate();
+    const day = ensureAttendanceDay(dk);
+    const teamFilter = $("laborTeamFilter") ? $("laborTeamFilter").value : "all";
+    const visibleWorkers = state.workerDirectory.filter((w) => {
+      if (teamFilter === "all") return true;
+      return ((w.team && w.team.trim()) ? w.team.trim() : "Chưa rõ tổ đội") === teamFilter;
+    });
+
+    let presentCnt = 0, absentCnt = 0, totalPayDays = 0, totalOtH = 0, totalPayVnd = 0;
+    visibleWorkers.forEach((w) => {
+      const rec = day.records[w.id];
+      if (rec && rec.status !== "absent") {
+        presentCnt++;
+        const p = calcWorkerDayPay(w, rec);
+        totalPayDays += p.payDays;
+        totalOtH += p.otHours;
+        totalPayVnd += p.payVnd;
+      } else {
+        absentCnt++;
+      }
+    });
+
+    const inThumbHtml = day.inPhoto
+      ? '<img class="att-shift-thumb" src="' + day.inPhoto + '" id="attZoomInPhoto" alt="Ảnh Vào ca">'
+      : '<div class="att-shift-thumb" style="display:flex;align-items:center;justify-content:center;font-size:22px;cursor:pointer;" id="attPickInPhoto">🌅</div>';
+    const outThumbHtml = day.outPhoto
+      ? '<img class="att-shift-thumb" src="' + day.outPhoto + '" id="attZoomOutPhoto" alt="Ảnh Tan ca">'
+      : '<div class="att-shift-thumb" style="display:flex;align-items:center;justify-content:center;font-size:22px;cursor:pointer;" id="attPickOutPhoto">🌇</div>';
+
+    let tableHtml = "";
+    if (!visibleWorkers.length) {
+      tableHtml =
+        '<div style="text-align:center;padding:18px 10px;color:#94a3b8;font-size:12px;border:1px dashed #334155;border-radius:8px;">' +
+          'Chưa có công nhân nào trong Danh bạ. Bấm <b>👥 Danh bạ CN</b> để thêm danh sách + ảnh chân dung, hoặc bấm <b>📷 Chấm công ảnh</b> để tải ảnh cả tổ và tách người trực tiếp.' +
+        '</div>';
+    } else {
+      tableHtml =
+        '<div class="att-table-wrap"><table class="att-table">' +
+          '<thead><tr>' +
+            '<th>Công nhân (Danh bạ)</th>' +
+            '<th>Ảnh Vào ca</th>' +
+            '<th>Ảnh Tan ca</th>' +
+            '<th>Giờ vào – ra</th>' +
+            '<th>Giờ công &amp; Tăng ca</th>' +
+            '<th>Quy công / Tiền công</th>' +
+            '<th>Chấm nhanh</th>' +
+          '</tr></thead><tbody>' +
+          visibleWorkers.map((w) => {
+            const rec = day.records[w.id];
+            const isPresent = !!(rec && rec.status !== "absent");
+            const p = calcWorkerDayPay(w, rec);
+            const avHtml = w.avatar
+              ? '<img class="att-avatar" src="' + w.avatar + '" data-att-zoom-av="' + escapeHtml(w.id) + '" alt="' + escapeHtml(w.name) + '">'
+              : '<div class="att-avatar" style="cursor:default;">👷</div>';
+            const inCropHtml = isPresent && rec.inCropThumb
+              ? '<img class="att-crop-thumb" src="' + rec.inCropThumb + '" data-att-zoom-in="' + escapeHtml(w.id) + '" alt="Vào ca">'
+              : '<span style="color:#64748b;font-size:11px;">' + (isPresent ? "Thủ công" : "—") + '</span>';
+            const outCropHtml = isPresent && rec.outCropThumb
+              ? '<img class="att-crop-thumb" src="' + rec.outCropThumb + '" data-att-zoom-out="' + escapeHtml(w.id) + '" alt="Tan ca">'
+              : '<span style="color:#64748b;font-size:11px;">' + (isPresent ? (rec.outTime ? "Thủ công" : "Chưa ra") : "—") + '</span>';
+            const timeHtml = isPresent
+              ? ('<div style="display:flex;gap:4px;align-items:center;">' +
+                  '<input type="time" data-att-in="' + escapeHtml(w.id) + '" value="' + escapeHtml(rec.inTime || "07:00") + '" style="width:82px;padding:3px 4px;font-size:11px;">' +
+                  '<span style="color:#64748b;">–</span>' +
+                  '<input type="time" data-att-out="' + escapeHtml(w.id) + '" value="' + escapeHtml(rec.outTime || "") + '" style="width:82px;padding:3px 4px;font-size:11px;">' +
+                '</div>')
+              : '<span style="color:#ef4444;font-size:11.5px;font-weight:600;">Vắng / Chưa chấm</span>';
+            const hoursHtml = isPresent
+              ? ('<div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">' +
+                  '<input type="number" min="0" max="24" step="0.5" data-att-reg="' + escapeHtml(w.id) + '" value="' + p.regHours + '" title="Giờ hành chính" style="width:52px;padding:3px 4px;font-size:11px;">h' +
+                  '<span style="color:#64748b;">+</span>' +
+                  '<input type="number" min="0" max="16" step="0.5" data-att-ot="' + escapeHtml(w.id) + '" value="' + p.otHours + '" title="Giờ tăng ca (OT)" style="width:50px;padding:3px 4px;font-size:11px;">h OT' +
+                  '<span style="color:#64748b;">×</span>' +
+                  '<input type="number" min="0" max="5" step="0.1" data-att-mult="' + escapeHtml(w.id) + '" value="' + p.otMult + '" title="Hệ số tăng ca" style="width:48px;padding:3px 4px;font-size:11px;">' +
+                '</div>')
+              : '<span style="color:#64748b;">—</span>';
+            const payHtml = isPresent
+              ? ('<strong style="color:#4ade80;">' + formatNum(p.payDays, 2) + ' công</strong><br><small style="color:#cbd5e1;">' + formatVnd(p.payVnd) + '</small>')
+              : '<span style="color:#64748b;">0 công</span>';
+            return (
+              '<tr' + (!isPresent ? ' style="opacity:0.68;"' : '') + '>' +
+                '<td><div class="att-worker-cell">' + avHtml +
+                  '<div><strong>' + escapeHtml(w.name) + '</strong><br><small style="color:#94a3b8;">' +
+                    escapeHtml([w.team || "Chưa gán tổ", w.trade].filter(Boolean).join(" · ")) +
+                  '</small></div></div></td>' +
+                '<td>' + inCropHtml + '</td>' +
+                '<td>' + outCropHtml + '</td>' +
+                '<td>' + timeHtml + '</td>' +
+                '<td>' + hoursHtml + '</td>' +
+                '<td>' + payHtml + '</td>' +
+                '<td><div class="att-quick-btns">' +
+                  '<button type="button" data-att-q8="' + escapeHtml(w.id) + '" title="Chấm đủ 1 công (8h)">✓ 8h</button>' +
+                  '<button type="button" data-att-q4="' + escapeHtml(w.id) + '" title="Chấm nửa công (4h)">½ 4h</button>' +
+                  '<button type="button" data-att-qot="' + escapeHtml(w.id) + '" title="Cộng thêm 2h tăng ca">🌙 +2h</button>' +
+                  '<button type="button" class="btn-danger" data-att-qabs="' + escapeHtml(w.id) + '" title="Đánh dấu vắng">✕</button>' +
+                '</div></td>' +
+              '</tr>'
+            );
+          }).join("") +
+          '</tbody></table></div>';
+    }
+
+    board.innerHTML =
+      '<div class="att-board-head">' +
+        '<div>' +
+          '<strong style="font-size:13px;">📸 Bảng chấm công chi tiết theo công nhân — Ngày ' + escapeHtml(dk) + '</strong>' +
+          (day.locked ? ' <span class="att-locked-badge">🔒 Đã chốt' + (day.lockedBy ? (" bởi " + escapeHtml(day.lockedBy)) : "") + '</span>' : "") +
+          '' +
+          '<div style="font-size:11.5px;color:#94a3b8;margin-top:2px;">' +
+            'Có mặt: <strong style="color:#4ade80;">' + presentCnt + '</strong> · Vắng: <strong style="color:#f87171;">' + absentCnt + '</strong>' +
+            ' · Quy lương: <strong style="color:#38bdf8;">' + formatNum(totalPayDays, 2) + ' công</strong>' +
+            (totalOtH > 0 ? (' (🌙 ' + formatNum(totalOtH, 1) + 'h OT)') : '') +
+            ' · Tiền công: <strong style="color:#fbbf24;">' + formatVnd(totalPayVnd) + '</strong>' +
+          '</div>' +
+        '</div>' +
+        '<div style="display:flex;gap:5px;flex-wrap:wrap;">' +
+          '<button type="button" id="btnAttLockDay" title="Chốt & khóa chấm công ngày này (chỉ Admin / Nhân sự)">' + (day.locked ? "🔒 Đã khóa công" : "🔓 Chốt khóa ngày") + '</button>' +
+          '<button type="button" id="btnAttOpenMonthly" title="Mở bảng tổng hợp chấm công theo tháng (ma trận 31 ngày)">📅 Bảng tháng</button>' +
+          '<button type="button" id="btnAttPushToLabor" title="Tổng hợp số công nhân & giờ công hôm nay sang phiếu đánh giá hiệu suất">🔄 Đẩy sang phiếu năng suất</button>' +
+          '<button type="button" id="btnAttCopyZalo">📋 Copy Zalo chấm công</button>' +
+          '<button type="button" id="btnAttExportCsv">⬇️ CSV chi tiết</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="att-shift-photos">' +
+        '<div class="att-shift-box">' +
+          inThumbHtml +
+          '<div style="flex:1;min-width:0;">' +
+            '<div style="font-weight:600;font-size:12px;">🌅 Ảnh Vào ca (' + escapeHtml(day.inTime || "07:00") + ')</div>' +
+            '<div style="font-size:11px;color:#94a3b8;">Đã tách: ' + day.inCrops.length + ' người · Ghép tên: ' + day.inCrops.filter((c) => c.workerId).length + '</div>' +
+            '<button type="button" id="btnAttOpenIn" style="margin-top:4px;padding:3px 8px;font-size:11px;">📸 Chụp / Tách ảnh Vào ca</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="att-shift-box">' +
+          outThumbHtml +
+          '<div style="flex:1;min-width:0;">' +
+            '<div style="font-weight:600;font-size:12px;">🌇 Ảnh Tan ca (' + escapeHtml(day.outTime || "17:00") + ')</div>' +
+            '<div style="font-size:11px;color:#94a3b8;">Đã tách: ' + day.outCrops.length + ' người · Ghép tên: ' + day.outCrops.filter((c) => c.workerId).length + '</div>' +
+            '<button type="button" id="btnAttOpenOut" style="margin-top:4px;padding:3px 8px;font-size:11px;">📸 Chụp / Tách ảnh Tan ca</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+      tableHtml;
+
+    // Bind board events
+    if ($("btnAttOpenIn")) $("btnAttOpenIn").addEventListener("click", () => openPhotoAttendanceModal("in", dk));
+    if ($("btnAttOpenOut")) $("btnAttOpenOut").addEventListener("click", () => openPhotoAttendanceModal("out", dk));
+    if ($("attPickInPhoto")) $("attPickInPhoto").addEventListener("click", () => openPhotoAttendanceModal("in", dk));
+    if ($("attPickOutPhoto")) $("attPickOutPhoto").addEventListener("click", () => openPhotoAttendanceModal("out", dk));
+    if ($("attZoomInPhoto")) $("attZoomInPhoto").addEventListener("click", () => openPhotoViewer(day.inPhoto, "🌅 Ảnh Vào ca — " + dk, "Giờ: " + (day.inTime || "07:00") + (day.inTeam ? (" · " + day.inTeam) : "")));
+    if ($("attZoomOutPhoto")) $("attZoomOutPhoto").addEventListener("click", () => openPhotoViewer(day.outPhoto, "🌇 Ảnh Tan ca — " + dk, "Giờ: " + (day.outTime || "17:00") + (day.outTeam ? (" · " + day.outTeam) : "")));
+    if ($("btnAttLockDay")) $("btnAttLockDay").addEventListener("click", () => {
+      if (!requirePerm("lock_attendance", "chốt/mở khóa bảng chấm công ngày")) return;
+      day.locked = !day.locked;
+      day.lockedBy = day.locked ? (roleCfg.operatorName || getRoleMeta(roleCfg.role).name) : "";
+      day.lockedAt = day.locked ? Date.now() : 0;
+      markDirty();
+      renderAttendanceBoard();
+      showToast(day.locked ? ("🔒 Đã chốt & khóa bảng chấm công ngày " + dk) : ("🔓 Đã mở khóa bảng chấm công ngày " + dk));
+    });
+    if ($("btnAttOpenMonthly")) $("btnAttOpenMonthly").addEventListener("click", () => openMonthlyAttendanceModal(dk.slice(0, 7)));
+    if ($("btnAttPushToLabor")) $("btnAttPushToLabor").addEventListener("click", () => pushAttendanceToLaborLog(dk));
+    if ($("btnAttCopyZalo")) $("btnAttCopyZalo").addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(buildAttendanceZaloSummary(dk)); showToast("Đã copy bảng chấm công Zalo!"); }
+      catch (_) { showToast("Không copy tự động được — hãy kiểm tra quyền clipboard"); }
+    });
+    if ($("btnAttExportCsv")) $("btnAttExportCsv").addEventListener("click", () => exportAttendanceCsv(dk));
+
+    if (day.locked) {
+      board.querySelectorAll("input, [data-att-q8], [data-att-q4], [data-att-qot], [data-att-qabs]").forEach((el) => {
+        el.disabled = true;
+        el.classList.add("is-perm-locked");
+      });
+    }
+    const ensureRec = (wid) => {
+      if (!day.records[wid]) {
+        day.records[wid] = {
+          workerId: wid, inTime: day.inTime || "07:00", outTime: day.outTime || "17:00",
+          inCropThumb: "", outCropThumb: "", regHours: 8, otHours: 0, otMultiplier: 1.5, status: "present", note: ""
+        };
+      }
+      return day.records[wid];
+    };
+
+    board.querySelectorAll("[data-att-zoom-av]").forEach((img) => {
+      img.addEventListener("click", () => {
+        const w = state.workerDirectory.find((x) => x.id === img.dataset.attZoomAv);
+        if (w && w.avatar) openPhotoViewer(w.avatar, "👷 " + w.name, "Ảnh chân dung danh bạ");
+      });
+    });
+    board.querySelectorAll("[data-att-zoom-in]").forEach((img) => {
+      img.addEventListener("click", () => {
+        const w = state.workerDirectory.find((x) => x.id === img.dataset.attZoomIn);
+        const r = day.records[img.dataset.attZoomIn];
+        if (r && r.inCropThumb) openPhotoViewer(r.inCropThumb, "🌅 Vào ca — " + (w ? w.name : ""), "Ngày " + dk + " · " + (r.inTime || ""));
+      });
+    });
+    board.querySelectorAll("[data-att-zoom-out]").forEach((img) => {
+      img.addEventListener("click", () => {
+        const w = state.workerDirectory.find((x) => x.id === img.dataset.attZoomOut);
+        const r = day.records[img.dataset.attZoomOut];
+        if (r && r.outCropThumb) openPhotoViewer(r.outCropThumb, "🌇 Tan ca — " + (w ? w.name : ""), "Ngày " + dk + " · " + (r.outTime || ""));
+      });
+    });
+    board.querySelectorAll("[data-att-q8]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const r = ensureRec(btn.dataset.attQ8);
+        r.status = "present"; r.regHours = 8; r.otHours = 0;
+        if (!r.inTime) r.inTime = day.inTime || "07:00";
+        if (!r.outTime) r.outTime = "16:00";
+        markDirty(); renderAttendanceBoard();
+      });
+    });
+    board.querySelectorAll("[data-att-q4]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const r = ensureRec(btn.dataset.attQ4);
+        r.status = "present"; r.regHours = 4; r.otHours = 0;
+        if (!r.inTime) r.inTime = day.inTime || "07:00";
+        r.outTime = "11:00";
+        markDirty(); renderAttendanceBoard();
+      });
+    });
+    board.querySelectorAll("[data-att-qot]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const r = ensureRec(btn.dataset.attQot);
+        r.status = "present";
+        if (!r.regHours) r.regHours = 8;
+        r.otHours = Math.min(16, (Number(r.otHours) || 0) + 2);
+        markDirty(); renderAttendanceBoard();
+      });
+    });
+    board.querySelectorAll("[data-att-qabs]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const r = ensureRec(btn.dataset.attQabs);
+        r.status = "absent"; r.regHours = 0; r.otHours = 0;
+        markDirty(); renderAttendanceBoard();
+      });
+    });
+    board.querySelectorAll("[data-att-in]").forEach((inp) => {
+      inp.addEventListener("change", () => {
+        const r = ensureRec(inp.dataset.attIn);
+        r.inTime = inp.value;
+        const calc = computeHoursFromInOut(r.inTime, r.outTime);
+        if (calc) { r.regHours = calc.regHours; r.otHours = calc.otHours; }
+        markDirty(); renderAttendanceBoard();
+      });
+    });
+    board.querySelectorAll("[data-att-out]").forEach((inp) => {
+      inp.addEventListener("change", () => {
+        const r = ensureRec(inp.dataset.attOut);
+        r.outTime = inp.value;
+        const calc = computeHoursFromInOut(r.inTime, r.outTime);
+        if (calc) { r.regHours = calc.regHours; r.otHours = calc.otHours; }
+        markDirty(); renderAttendanceBoard();
+      });
+    });
+    board.querySelectorAll("[data-att-reg]").forEach((inp) => {
+      inp.addEventListener("change", () => {
+        const r = ensureRec(inp.dataset.attReg);
+        r.regHours = Math.max(0, Math.min(24, Number(inp.value) || 0));
+        markDirty(); renderAttendanceBoard();
+      });
+    });
+    board.querySelectorAll("[data-att-ot]").forEach((inp) => {
+      inp.addEventListener("change", () => {
+        const r = ensureRec(inp.dataset.attOt);
+        r.otHours = Math.max(0, Math.min(16, Number(inp.value) || 0));
+        markDirty(); renderAttendanceBoard();
+      });
+    });
+    board.querySelectorAll("[data-att-mult]").forEach((inp) => {
+      inp.addEventListener("change", () => {
+        const r = ensureRec(inp.dataset.attMult);
+        r.otMultiplier = Math.max(0, Number(inp.value) || 1.5);
+        markDirty(); renderAttendanceBoard();
+      });
+    });
+  }
+
+
+  // =========================================================================
+  // 11C. MONTHLY ATTENDANCE SUMMARY & PAYROLL MATRIX (v2.0.19)
+  // =========================================================================
+  let maSelectedMonth = ""; // "YYYY-MM"
+
+  function getMonthDaysCount(ym) {
+    const m = String(ym || "").match(/^(\d{4})-(\d{2})$/);
+    if (!m) return 31;
+    return new Date(Number(m[1]), Number(m[2]), 0).getDate();
+  }
+
+  function shiftYearMonth(ym, deltaMonths) {
+    const m = String(ym || "").match(/^(\d{4})-(\d{2})$/);
+    const now = new Date();
+    const y = m ? Number(m[1]) : now.getFullYear();
+    const mo = m ? (Number(m[2]) - 1) : now.getMonth();
+    const d = new Date(y, mo + deltaMonths, 1);
+    return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0");
+  }
+
+  function computeMonthlyAttendanceData(ym, teamFilter) {
+    const monthKey = (ym && /^\d{4}-\d{2}$/.test(ym)) ? ym : (laborSelectedDate || todayIsoDate()).slice(0, 7);
+    const daysInMonth = getMonthDaysCount(monthKey);
+    const [yrNum, moNum] = monthKey.split("-").map(Number);
+    const daysMeta = [];
+    for (let d = 1; d <= daysInMonth; d++) {
+      const dd = String(d).padStart(2, "0");
+      const iso = monthKey + "-" + dd;
+      const dow = new Date(yrNum, moNum - 1, d).getDay(); // 0=Sun, 6=Sat
+      const dowLabel = dow === 0 ? "CN" : ("T" + (dow + 1));
+      daysMeta.push({ d, dd, iso, dow, dowLabel, isWknd: dow === 0 || dow === 6 });
+    }
+
+    const workers = (state.workerDirectory || []).filter((w) => {
+      if (!teamFilter || teamFilter === "all") return true;
+      return ((w.team && w.team.trim()) ? w.team.trim() : "Chưa rõ tổ đội") === teamFilter;
+    });
+
+    const attMap = (state.attendanceDays && typeof state.attendanceDays === "object") ? state.attendanceDays : {};
+    const dailyHeadcount = new Array(daysInMonth).fill(0);
+    let grandRegDays = 0, grandOtHours = 0, grandPayDays = 0, grandPayVnd = 0, grandAdvance = 0, grandBonusPenalty = 0, grandNetPay = 0, activeWorkers = 0;
+
+    const rows = workers.map((w) => {
+      let workDaysCount = 0;
+      let regHoursSum = 0;
+      let otHoursSum = 0;
+      let payDaysSum = 0;
+      let payVndSum = 0;
+      const cells = daysMeta.map((dm, idx) => {
+        const dayObj = attMap[dm.iso];
+        const rec = dayObj && dayObj.records ? dayObj.records[w.id] : null;
+        if (!rec) {
+          return { iso: dm.iso, status: "empty", regHours: 0, otHours: 0, payDays: 0, payVnd: 0 };
+        }
+        if (rec.status === "absent") {
+          return { iso: dm.iso, status: "absent", regHours: 0, otHours: 0, payDays: 0, payVnd: 0 };
+        }
+        const p = calcWorkerDayPay(w, rec);
+        if (p.regHours > 0 || p.otHours > 0) {
+          workDaysCount++;
+          dailyHeadcount[idx]++;
+        }
+        regHoursSum += p.regHours;
+        otHoursSum += p.otHours;
+        payDaysSum += p.payDays;
+        payVndSum += p.payVnd;
+        return { iso: dm.iso, status: "present", regHours: p.regHours, otHours: p.otHours, otMult: p.otMult, payDays: p.payDays, payVnd: p.payVnd };
+      });
+      const regDaysSum = regHoursSum / 8;
+      if (workDaysCount > 0) activeWorkers++;
+      grandRegDays += regDaysSum;
+      grandOtHours += otHoursSum;
+      grandPayDays += payDaysSum;
+      grandPayVnd += payVndSum;
+      const adj = getMonthlyWorkerAdj(monthKey, w.id);
+      const netPayVnd = Math.round(payVndSum + adj.bonusPenalty - adj.advance);
+      grandAdvance += adj.advance;
+      grandBonusPenalty += adj.bonusPenalty;
+      grandNetPay += netPayVnd;
+      return { worker: w, cells, workDaysCount, regDaysSum, otHoursSum, payDaysSum, payVndSum, advance: adj.advance, bonusPenalty: adj.bonusPenalty, netPayVnd };
+    });
+
+    return {
+      monthKey, daysInMonth, daysMeta, rows, dailyHeadcount,
+      activeWorkers, totalWorkers: workers.length,
+      grandRegDays, grandOtHours, grandPayDays, grandPayVnd, grandAdvance, grandBonusPenalty, grandNetPay
+    };
+  }
+
+  function renderMonthlyAttendanceMatrix() {
+    const kpiBox = $("maKpiStrip");
+    const wrap = $("maMatrixWrap");
+    if (!wrap) return;
+    if (!maSelectedMonth) maSelectedMonth = (laborSelectedDate || todayIsoDate()).slice(0, 7);
+    if ($("maMonthInput") && $("maMonthInput").value !== maSelectedMonth) {
+      $("maMonthInput").value = maSelectedMonth;
+    }
+
+    const teamSel = $("maTeamFilter");
+    if (teamSel) {
+      const curTeam = teamSel.value || "all";
+      const allTeams = Array.from(new Set(
+        (state.workerDirectory || []).map((w) => (w.team && w.team.trim()) ? w.team.trim() : "Chưa rõ tổ đội")
+      )).sort();
+      teamSel.innerHTML = '<option value="all">Tất cả tổ đội</option>' +
+        allTeams.map((t) => '<option value="' + escapeHtml(t) + '"' + (curTeam === t ? " selected" : "") + '>' + escapeHtml(t) + '</option>').join("");
+    }
+
+    const teamFilter = teamSel ? teamSel.value : "all";
+    const cellMode = $("maCellMode") ? $("maCellMode").value : "pay";
+    const data = computeMonthlyAttendanceData(maSelectedMonth, teamFilter);
+
+    if (kpiBox) {
+      kpiBox.innerHTML =
+        '<div class="kpi-card">' +
+          '<span class="kpi-label">👷 Nhân sự có chấm công</span>' +
+          '<span class="kpi-val kpi-ok">' + data.activeWorkers + ' / ' + data.totalWorkers + ' người</span>' +
+          '<span class="kpi-sub">Tháng ' + escapeHtml(data.monthKey) + '</span>' +
+        '</div>' +
+        '<div class="kpi-card">' +
+          '<span class="kpi-label">📋 Tổng công hành chính</span>' +
+          '<span class="kpi-val">' + formatNum(data.grandRegDays, 2) + ' công</span>' +
+          '<span class="kpi-sub">Chuẩn 8h = 1 công</span>' +
+        '</div>' +
+        '<div class="kpi-card">' +
+          '<span class="kpi-label">🌙 Tổng giờ tăng ca (OT)</span>' +
+          '<span class="kpi-val kpi-warn">' + formatNum(data.grandOtHours, 1) + ' giờ</span>' +
+          '<span class="kpi-sub">Tổng quy lương: ' + formatNum(data.grandPayDays, 2) + ' công</span>' +
+        '</div>' +
+        '<div class="kpi-card">' +
+          '<span class="kpi-label">💰 Thực lĩnh toàn tháng</span>' +
+          '<span class="kpi-val kpi-good">' + formatVnd(data.grandNetPay) + '</span>' +
+          '<span class="kpi-sub">Tổng công: ' + formatVnd(data.grandPayVnd) + ' · Ứng: ' + formatVnd(data.grandAdvance) + '</span>' +
+        '</div>';
+    }
+
+    if (!data.rows.length) {
+      wrap.innerHTML = '<div style="text-align:center;padding:28px 14px;color:#94a3b8;font-size:12.5px;">Chưa có công nhân nào trong Danh bạ để tổng hợp tháng ' + escapeHtml(data.monthKey) + '. Hãy thêm công nhân trong <b>👥 Danh bạ CN</b> hoặc tách từ <b>📷 Chấm công ảnh</b>.</div>';
+      return;
+    }
+
+    const headDaysHtml = data.daysMeta.map((dm) =>
+      '<th class="ma-day-col' + (dm.isWknd ? " ma-wknd" : "") + '" title="' + dm.iso + ' (' + dm.dowLabel + ')">' +
+        dm.dd + '<br><span style="font-size:9.5px;font-weight:400;opacity:0.8;">' + dm.dowLabel + '</span>' +
+      '</th>'
+    ).join("");
+
+    const bodyRowsHtml = data.rows.map((r, idx) => {
+      const w = r.worker;
+      const cellsHtml = r.cells.map((c, ci) => {
+        const dm = data.daysMeta[ci];
+        let cls = "ma-cell-empty";
+        let txt = "·";
+        let title = w.name + " — " + c.iso + ": Chưa chấm (bấm để chấm công ngày này)";
+        if (c.status === "absent") {
+          cls = "ma-cell-abs";
+          txt = "V";
+          title = w.name + " — " + c.iso + ": Vắng (bấm để sửa)";
+        } else if (c.status === "present") {
+          if (c.otHours > 0) cls = "ma-cell-ot";
+          else if (c.payDays >= 0.99) cls = "ma-cell-full";
+          else cls = "ma-cell-half";
+          if (cellMode === "hours") {
+            txt = c.otHours > 0 ? (formatNum(c.regHours, 0) + "+" + formatNum(c.otHours, 1)) : (formatNum(c.regHours, 1) + "h");
+          } else {
+            txt = formatNum(c.payDays, c.payDays % 1 === 0 ? 0 : 2);
+          }
+          title = w.name + " — " + c.iso + ": " + formatNum(c.regHours, 1) + "h thường" +
+            (c.otHours > 0 ? (" + " + formatNum(c.otHours, 1) + "h OT×" + c.otMult) : "") +
+            " = " + formatNum(c.payDays, 2) + " công (" + formatVnd(c.payVnd) + ")";
+        }
+        return '<td class="' + (dm.isWknd ? "ma-wknd" : "") + '">' +
+          '<span class="ma-cell-btn ' + cls + '" data-ma-jump="' + c.iso + '" title="' + escapeHtml(title) + '">' + txt + '</span>' +
+        '</td>';
+      }).join("");
+
+      return (
+        '<tr>' +
+          '<td class="ma-col-worker">' +
+            '<div style="font-weight:600;color:#f8fafc;overflow:hidden;text-overflow:ellipsis;">' + (idx + 1) + '. ' + escapeHtml(w.name) + '</div>' +
+            '<div style="font-size:10.5px;color:#94a3b8;overflow:hidden;text-overflow:ellipsis;">' + escapeHtml([w.team || "Chưa gán tổ", w.trade].filter(Boolean).join(" · ")) + '</div>' +
+          '</td>' +
+          cellsHtml +
+          '<td class="ma-sum-col">' + r.workDaysCount + '</td>' +
+          '<td class="ma-sum-col">' + formatNum(r.regDaysSum, 2) + '</td>' +
+          '<td class="ma-sum-col" style="color:' + (r.otHoursSum > 0 ? "#7dd3fc" : "#64748b") + ';">' + formatNum(r.otHoursSum, 1) + 'h</td>' +
+          '<td class="ma-sum-col" style="color:#4ade80;">' + formatNum(r.payDaysSum, 2) + '</td>' +
+          '<td class="ma-sum-col" style="color:#94a3b8;">' + formatVnd(w.wagePerDay || 450000) + '</td>' +
+          '<td class="ma-sum-col" style="color:#cbd5e1;">' + formatVnd(r.payVndSum) + '</td>' +
+          '<td class="ma-sum-col"><input type="number" step="50000" min="0" class="ma-adj-inp" data-ma-adv="' + escapeHtml(w.id) + '" value="' + r.advance + '" title="Tạm ứng trong tháng (đ)"></td>' +
+          '<td class="ma-sum-col"><input type="number" step="50000" class="ma-adj-inp" data-ma-bp="' + escapeHtml(w.id) + '" value="' + r.bonusPenalty + '" title="Thưởng (+) hoặc Phạt (-) trong tháng (đ)"></td>' +
+          '<td class="ma-sum-col" style="color:#4ade80;font-weight:700;">' + formatVnd(r.netPayVnd) + '</td>' +
+        '</tr>'
+      );
+    }).join("");
+
+    const footDaysHtml = data.dailyHeadcount.map((cnt, ci) => {
+      const dm = data.daysMeta[ci];
+      return '<td class="' + (dm.isWknd ? "ma-wknd" : "") + '" style="color:' + (cnt > 0 ? "#38bdf8" : "#475569") + ';">' + (cnt > 0 ? cnt : "·") + '</td>';
+    }).join("");
+
+    wrap.innerHTML =
+      '<table class="ma-table">' +
+        '<thead><tr>' +
+          '<th class="ma-col-worker">Công nhân / Tổ đội</th>' +
+          headDaysHtml +
+          '<th>Ngày làm</th>' +
+          '<th>Công chuẩn</th>' +
+          '<th>Giờ OT</th>' +
+          '<th>Tổng công</th>' +
+          '<th>Đơn giá</th>' +
+          '<th>Thành tiền</th><th>Tạm ứng</th><th>Thưởng/Phạt</th><th>Thực lĩnh</th>' +
+        '</tr></thead>' +
+        '<tbody>' + bodyRowsHtml + '</tbody>' +
+        '<tfoot><tr>' +
+          '<td class="ma-col-worker">TỔNG QUÂN SỐ / THÁNG</td>' +
+          footDaysHtml +
+          '<td>—</td>' +
+          '<td>' + formatNum(data.grandRegDays, 2) + '</td>' +
+          '<td style="color:#7dd3fc;">' + formatNum(data.grandOtHours, 1) + 'h</td>' +
+          '<td style="color:#4ade80;">' + formatNum(data.grandPayDays, 2) + '</td>' +
+          '<td>—</td>' +
+          '<td style="color:#cbd5e1;">' + formatVnd(data.grandPayVnd) + '</td>' +
+          '<td style="color:#f87171;">' + formatVnd(data.grandAdvance) + '</td>' +
+          '<td style="color:#7dd3fc;">' + formatVnd(data.grandBonusPenalty) + '</td>' +
+          '<td style="color:#4ade80;">' + formatVnd(data.grandNetPay) + '</td>' +
+        '</tr></tfoot>' +
+      '</table>';
+
+    wrap.querySelectorAll("[data-ma-adv]").forEach((inp) => {
+      if (!hasPerm("edit_payroll")) { inp.disabled = true; inp.classList.add("is-perm-locked"); return; }
+      inp.addEventListener("change", () => {
+        const adj = getMonthlyWorkerAdj(data.monthKey, inp.dataset.maAdv, true);
+        adj.advance = Math.max(0, Number(inp.value) || 0);
+        markDirty(); renderMonthlyAttendanceMatrix();
+      });
+    });
+    wrap.querySelectorAll("[data-ma-bp]").forEach((inp) => {
+      if (!hasPerm("edit_payroll")) { inp.disabled = true; inp.classList.add("is-perm-locked"); return; }
+      inp.addEventListener("change", () => {
+        const adj = getMonthlyWorkerAdj(data.monthKey, inp.dataset.maBp, true);
+        adj.bonusPenalty = Number(inp.value) || 0;
+        markDirty(); renderMonthlyAttendanceMatrix();
+      });
+    });
+    wrap.querySelectorAll("[data-ma-jump]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const iso = el.dataset.maJump;
+        if (!iso) return;
+        laborSelectedDate = iso;
+        closeModal("modalMonthlyAttendance");
+        renderLaborView();
+        showToast("Đã chuyển tới bảng chấm công ngày " + iso);
+      });
+    });
+  }
+
+  function openMonthlyAttendanceModal(ym) {
+    maSelectedMonth = (ym && /^\d{4}-\d{2}$/.test(ym)) ? ym : (laborSelectedDate || todayIsoDate()).slice(0, 7);
+    renderMonthlyAttendanceMatrix();
+    openModal("modalMonthlyAttendance");
+  }
+
+  function buildMonthlyAttendanceZaloSummary() {
+    const teamFilter = $("maTeamFilter") ? $("maTeamFilter").value : "all";
+    const data = computeMonthlyAttendanceData(maSelectedMonth, teamFilter);
+    const lines = ["📅 TỔNG HỢP CHẤM CÔNG & LƯƠNG THÁNG " + data.monthKey];
+    if (state.pdfName) lines.push("📄 Dự án: " + state.pdfName);
+    if (teamFilter !== "all") lines.push("👥 Tổ đội: " + teamFilter);
+    lines.push("--------------------------------");
+    data.rows.forEach((r, idx) => {
+      if (r.workDaysCount === 0) return;
+      const w = r.worker;
+      const otTxt = r.otHoursSum > 0 ? (" + " + formatNum(r.otHoursSum, 1) + "h OT") : "";
+      lines.push((idx + 1) + ". " + w.name + (w.team ? (" [" + w.team + "]") : "") + ": " +
+        r.workDaysCount + " ngày (" + formatNum(r.regDaysSum, 2) + " công" + otTxt + ") = " +
+        formatNum(r.payDaysSum, 2) + " công | " + formatVnd(r.payVndSum));
+    });
+    lines.push("--------------------------------");
+    lines.push("👷 Nhân sự: " + data.activeWorkers + "/" + data.totalWorkers + " | Công chuẩn: " + formatNum(data.grandRegDays, 2) +
+      " | OT: " + formatNum(data.grandOtHours, 1) + "h | Quy lương: " + formatNum(data.grandPayDays, 2) + " công");
+    lines.push("💰 TỔNG QUỸ LƯƠNG THÁNG: " + formatVnd(data.grandPayVnd));
+    return lines.join("\n");
+  }
+
+  function exportMonthlyAttendanceCsv() {
+    const teamFilter = $("maTeamFilter") ? $("maTeamFilter").value : "all";
+    const data = computeMonthlyAttendanceData(maSelectedMonth, teamFilter);
+    if (!data.rows.length) { showToast("Chưa có dữ liệu công nhân để xuất CSV"); return; }
+    const esc = (v) => '"' + String(v === undefined || v === null ? "" : v).replace(/"/g, '""') + '"';
+    const header = [
+      "STT", "Họ và tên", "Mã CN", "Tổ đội", "Nghề",
+      ...data.daysMeta.map((dm) => "N" + dm.dd + " (" + dm.dowLabel + ")"),
+      "Số ngày làm", "Công hành chính", "Tổng giờ OT", "Tổng công quy lương", "Đơn giá/công (đ)", "Thành tiền (đ)", "Tạm ứng (đ)", "Thưởng/Phạt (đ)", "Thực lĩnh (đ)"
+    ];
+    const rows = [header.map(esc).join(",")];
+    data.rows.forEach((r, idx) => {
+      const w = r.worker;
+      const dayVals = r.cells.map((c) => {
+        if (c.status === "absent") return "V";
+        if (c.status === "present") return Number(c.payDays.toFixed(2));
+        return "";
+      });
+      rows.push([
+        idx + 1, w.name, w.code || "", w.team || "", w.trade || "",
+        ...dayVals,
+        r.workDaysCount, r.regDaysSum.toFixed(2), r.otHoursSum.toFixed(1),
+        r.payDaysSum.toFixed(2), w.wagePerDay || 450000, r.payVndSum, r.advance, r.bonusPenalty, r.netPayVnd
+      ].map(esc).join(","));
+    });
+    rows.push([
+      "", "TỔNG CỘNG / QUÂN SỐ NGÀY", "", "", "",
+      ...data.dailyHeadcount.map((c) => c || ""),
+      "", data.grandRegDays.toFixed(2), data.grandOtHours.toFixed(1),
+      data.grandPayDays.toFixed(2), "", data.grandPayVnd, data.grandAdvance, data.grandBonusPenalty, data.grandNetPay
+    ].map(esc).join(","));
+
+    const blob = new Blob(["\uFEFF" + rows.join("\n")], { type: "text/csv;charset=utf-8;" });
+    deliverFileToUser(blob, "Horizon_BangChamCongThang_" + data.monthKey + ".csv", "text/csv");
+  }
+
+
+  // =========================================================================
+  // 11D. RBAC DEPARTMENT PERMISSIONS, WATERMARK, PUNCH-LIST PDF & GUIDE (v2.0.20)
+  // =========================================================================
+  const LS_ROLE_CFG_KEY = "horizon_v2_role_cfg";
+  const ROLE_DEFS = [
+    {
+      id: "admin", icon: "👑", name: "Chỉ huy trưởng / Admin",
+      desc: "Toàn quyền: vẽ, tách, tiến độ, chấm công ảnh, lương tháng, chốt khóa công, duyệt QC, Cloud & cấu hình phân quyền.",
+      perms: ["draw", "progress", "qc_edit", "qc_approve", "attendance", "lock_attendance", "edit_payroll", "cloud_admin"]
+    },
+    {
+      id: "site_eng", icon: "📐", name: "Kỹ thuật thi công (KTTC)",
+      desc: "Vẽ mặt bằng, tách khối lượng, cập nhật tiến độ & ghi nhận lỗi hiện trường; chỉ xem bảng công/lương.",
+      perms: ["draw", "progress", "qc_edit"]
+    },
+    {
+      id: "qa_qc", icon: "🔍", name: "QA / QC & Nghiệm thu",
+      desc: "Quản lý 7 lớp nghiệm thu, chụp ảnh Trước–Sau, duyệt đạt NT & xuất Biên bản Punch-list PDF; khóa sửa lương/công nhật.",
+      perms: ["qc_edit", "qc_approve"]
+    },
+    {
+      id: "hr_time", icon: "👷", name: "Hành chính / Nhân sự",
+      desc: "Quản lý Danh bạ CN, chấm công bằng ảnh Vào/Tan ca, chốt khóa công ngày, bảng tháng & tạm ứng; khóa sửa hình học bản vẽ.",
+      perms: ["attendance", "lock_attendance", "edit_payroll"]
+    },
+    {
+      id: "qs_cost", icon: "💰", name: "QS / Kế toán công trường",
+      desc: "Xem & xuất Tách KL, Tiến độ, Công nhật, sửa đơn giá/tạm ứng/thưởng phạt bảng lương tháng; khóa sửa bản vẽ & duyệt QC.",
+      perms: ["progress", "edit_payroll"]
+    },
+    {
+      id: "viewer", icon: "👁️", name: "Ban QLDA / Tổng thầu (Chỉ xem)",
+      desc: "Chế độ chỉ xem an toàn: soi bản vẽ, bật/tắt 7 lớp nghiệm thu, xem ảnh Trước–Sau, xuất PDF & Biên bản Punch-list.",
+      perms: []
+    }
+  ];
+
+  const PERM_LABELS = [
+    { key: "draw", label: "✏️ Vẽ, Khoanh vùng, Viết tay, Sửa đỉnh" },
+    { key: "progress", label: "📊 Cập nhật Tiến độ & Kế hoạch Ncons" },
+    { key: "qc_edit", label: "📷 Tạo ghim lỗi & Chụp ảnh Trước–Sau" },
+    { key: "qc_approve", label: "✅ Duyệt đạt Nghiệm thu (QC)" },
+    { key: "attendance", label: "👷 Danh bạ CN & Chấm công bằng ảnh" },
+    { key: "lock_attendance", label: "🔒 Chốt & Khóa bảng chấm công ngày" },
+    { key: "edit_payroll", label: "💰 Đơn giá công, Tạm ứng & Thưởng/Phạt" },
+    { key: "cloud_admin", label: "☁️ Quản trị Cloud & Đổi mã PIN" }
+  ];
+
+  let roleCfg = { role: "admin", operatorName: "", pin: "" };
+  try {
+    const rawRole = safeLsGet(LS_ROLE_CFG_KEY);
+    if (rawRole) {
+      const parsed = JSON.parse(rawRole);
+      if (parsed && typeof parsed === "object") {
+        roleCfg = {
+          role: ROLE_DEFS.some((r) => r.id === parsed.role) ? parsed.role : "admin",
+          operatorName: String(parsed.operatorName || ""),
+          pin: String(parsed.pin || "")
+        };
+      }
+    }
+  } catch (_) {}
+
+  function saveRoleCfg() {
+    safeLsSet(LS_ROLE_CFG_KEY, JSON.stringify(roleCfg));
+  }
+
+  function getRoleMeta(roleId) {
+    return ROLE_DEFS.find((r) => r.id === roleId) || ROLE_DEFS[0];
+  }
+
+  function hasPerm(permKey) {
+    const meta = getRoleMeta(roleCfg.role);
+    return meta.perms.includes(permKey);
+  }
+
+  function requirePerm(permKey, actionLabel) {
+    if (hasPerm(permKey)) return true;
+    const meta = getRoleMeta(roleCfg.role);
+    showToast("🔐 Vai trò [" + meta.name + "] không có quyền " + (actionLabel || "thực hiện thao tác này") + ". Chuyển vai trò ở góc trên phải!");
+    return false;
+  }
+
+  function applyRolePermissions() {
+    const meta = getRoleMeta(roleCfg.role);
+    const btn = $("btnRoleSwitch");
+    if (btn) {
+      btn.textContent = meta.icon + " " + meta.name.split("/")[0].trim();
+      btn.title = "Phòng ban hiện tại: " + meta.name + (roleCfg.operatorName ? (" (" + roleCfg.operatorName + ")") : "") + " — Bấm để đổi vai trò";
+    }
+    const toggleLock = (el, allowed, msg) => {
+      if (!el) return;
+      el.classList.toggle("is-perm-locked", !allowed);
+      el.disabled = !allowed;
+      if (!allowed && msg) el.title = "🔐 Khóa theo phân quyền: " + msg;
+    };
+    toggleLock($("btnDeleteMenu"), hasPerm("draw"), "Chỉ Admin / KTTC được xóa nét vẽ");
+    toggleLock($("btnProgAdd"), hasPerm("progress"), "Chỉ Admin / KTTC / QS được thêm tiến độ");
+    toggleLock($("btnProgLoadHorizonPlan"), hasPerm("progress"), "Chỉ Admin / KTTC / QS được nạp KH");
+    toggleLock($("btnLaborAdd"), hasPerm("attendance") || hasPerm("edit_payroll"), "Chỉ Admin / Nhân sự / QS được lập phiếu công nhật");
+    toggleLock($("btnLaborPhotoCheck"), hasPerm("attendance"), "Chỉ Admin / Nhân sự được chấm công bằng ảnh");
+    toggleLock($("btnLaborWorkerDir"), hasPerm("attendance") || hasPerm("edit_payroll"), "Chỉ Admin / Nhân sự / QS được quản lý danh bạ CN");
+    toggleLock($("btnCloud"), hasPerm("cloud_admin") || hasPerm("draw"), "Chế độ chỉ xem không sửa cấu hình Cloud");
+
+    document.querySelectorAll("#toolRow .tool-btn").forEach((tb) => {
+      const t = tb.dataset.tool;
+      if (t === "pan" || t === "measure") return;
+      const allowed = (t === "text") ? (hasPerm("draw") || hasPerm("qc_edit")) : hasPerm("draw");
+      tb.classList.toggle("is-perm-locked", !allowed);
+    });
+  }
+
+  function renderRoleAccessModal() {
+    const meta = getRoleMeta(roleCfg.role);
+    if ($("roleCurrentLabel")) $("roleCurrentLabel").textContent = meta.icon + " " + meta.name + (roleCfg.operatorName ? (" — " + roleCfg.operatorName) : "");
+    if ($("roleOperatorNameInput")) $("roleOperatorNameInput").value = roleCfg.operatorName || "";
+    if ($("rolePinStatus")) $("rolePinStatus").textContent = roleCfg.pin ? "🔒 Đang bật PIN bảo vệ nhóm quyền quản trị" : "Chưa đặt PIN (chuyển vai trò tự do)";
+
+    const grid = $("roleCardsGrid");
+    if (grid) {
+      grid.innerHTML = ROLE_DEFS.map((r) =>
+        '<button type="button" class="role-card' + (r.id === roleCfg.role ? " is-active" : "") + '" data-select-role="' + r.id + '">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;width:100%;">' +
+            '<strong style="font-size:12.5px;color:#f8fafc;">' + r.icon + ' ' + escapeHtml(r.name) + '</strong>' +
+            (r.id === roleCfg.role ? '<span style="font-size:10.5px;color:#4ade80;font-weight:700;">ĐANG CHỌN</span>' : '') +
+          '</div>' +
+          '<small style="font-size:11px;color:#94a3b8;line-height:1.4;">' + escapeHtml(r.desc) + '</small>' +
+        '</button>'
+      ).join("");
+      grid.querySelectorAll("[data-select-role]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const targetId = btn.dataset.selectRole;
+          if (targetId === roleCfg.role) return;
+          const protectedRoles = ["admin", "hr_time", "qs_cost"];
+          if (roleCfg.pin && protectedRoles.includes(targetId)) {
+            const entered = window.prompt("Nhập mã PIN để chuyển sang vai trò " + getRoleMeta(targetId).name + ":");
+            if (entered !== roleCfg.pin) {
+              showToast("❌ Mã PIN không đúng!");
+              return;
+            }
+          }
+          roleCfg.role = targetId;
+          saveRoleCfg();
+          applyRolePermissions();
+          renderRoleAccessModal();
+          if (currentTab === "labor") renderLaborView();
+          if (currentTab === "progress") renderProgressView();
+          showToast("🔐 Đã chuyển sang vai trò: " + getRoleMeta(targetId).name);
+        });
+      });
+    }
+
+    const tbl = $("roleMatrixTable");
+    if (tbl) {
+      tbl.innerHTML =
+        '<thead><tr><th>Chức năng / Quyền hạn</th>' +
+          ROLE_DEFS.map((r) => '<th title="' + escapeHtml(r.name) + '">' + r.icon + '<br>' + escapeHtml(r.name.split(" ")[0]) + '</th>').join("") +
+        '</tr></thead><tbody>' +
+        PERM_LABELS.map((p) =>
+          '<tr><td>' + escapeHtml(p.label) + '</td>' +
+          ROLE_DEFS.map((r) => '<td>' + (r.perms.includes(p.key) ? '<span style="color:#4ade80;font-weight:700;">✓</span>' : '<span style="color:#475569;">—</span>') + '</td>').join("") +
+          '</tr>'
+        ).join("") +
+        '</tbody>';
+    }
+  }
+
+  function openRoleAccessModal() {
+    renderRoleAccessModal();
+    openModal("modalRoleAccess");
+  }
+
+  function getMonthlyWorkerAdj(monthKey, workerId, createIfMissing) {
+    if (!state.monthlyPayrollAdj || typeof state.monthlyPayrollAdj !== "object") state.monthlyPayrollAdj = {};
+    if (!state.monthlyPayrollAdj[monthKey]) {
+      if (!createIfMissing) return { advance: 0, bonusPenalty: 0, note: "" };
+      state.monthlyPayrollAdj[monthKey] = {};
+    }
+    if (!state.monthlyPayrollAdj[monthKey][workerId]) {
+      if (!createIfMissing) return { advance: 0, bonusPenalty: 0, note: "" };
+      state.monthlyPayrollAdj[monthKey][workerId] = { advance: 0, bonusPenalty: 0, note: "" };
+    }
+    return state.monthlyPayrollAdj[monthKey][workerId];
+  }
+
+  function stampWatermarkOnDataUrl(dataUrl, text) {
+    return new Promise((resolve) => {
+      if (!dataUrl || !text) { resolve(dataUrl); return; }
+      const img = new Image();
+      img.onerror = () => resolve(dataUrl);
+      img.onload = () => {
+        const cv = document.createElement("canvas");
+        cv.width = img.naturalWidth || img.width;
+        cv.height = img.naturalHeight || img.height;
+        const ctx = cv.getContext("2d");
+        ctx.drawImage(img, 0, 0, cv.width, cv.height);
+        const fs = Math.max(14, Math.round(cv.width / 46));
+        ctx.font = "bold " + fs + "px sans-serif";
+        const padX = Math.round(fs * 0.7);
+        const padY = Math.round(fs * 0.45);
+        const tw = ctx.measureText(text).width;
+        const bw = Math.min(cv.width - 12, tw + padX * 2);
+        const bh = fs + padY * 2;
+        const bx = cv.width - bw - 8;
+        const by = cv.height - bh - 8;
+        ctx.fillStyle = "rgba(2, 6, 23, 0.76)";
+        ctx.fillRect(bx, by, bw, bh);
+        ctx.fillStyle = "#f8fafc";
+        ctx.fillText(text, bx + padX, by + fs + Math.round(padY * 0.55), bw - padX * 2);
+        resolve(cv.toDataURL("image/jpeg", 0.8));
+      };
+      img.src = dataUrl;
+    });
+  }
+
+  function generateNextQcCode(layerId) {
+    const prefixMap = {
+      qc_rebar: "TC", qc_h1h2: "H12", qc_crack: "MN", qc_tierod: "TY",
+      qc_defect: "DF", qc_formwork: "CP", qc_clean: "VS"
+    };
+    const pref = prefixMap[layerId] || "GC";
+    const existingCount = (state.pins || []).filter((p) => p.layerId === layerId).length;
+    return pref + "-" + String(existingCount + 1).padStart(2, "0");
+  }
+
+  function exportQcPunchListPdf() {
+    const layerFilter = ($("qcLayerFilter") && $("qcLayerFilter").value) || "all";
+    const statusFilter = ($("qcStatusFilter") && $("qcStatusFilter").value) || "all";
+    const pins = (state.pins || []).filter((p) => {
+      if (layerFilter !== "all" && p.layerId !== layerFilter) return false;
+      if (statusFilter === "photos") return Array.isArray(p.photos) && p.photos.length > 0;
+      if (statusFilter !== "all" && (p.status || "info") !== statusFilter) return false;
+      return true;
+    });
+    if (!pins.length) {
+      showToast("Không có điểm kiểm tra / lỗi nào phù hợp bộ lọc để xuất biên bản!");
+      return;
+    }
+
+    // Capture quick snapshot of base canvas with numbered markers
+    let mapSnapshot = "";
+    try {
+      const baseCv = $("pdfBaseCanvas");
+      if (baseCv && baseCv.width > 10 && baseCv.height > 10) {
+        const snap = document.createElement("canvas");
+        const maxW = 1100;
+        const sc = Math.min(1, maxW / baseCv.width);
+        snap.width = Math.max(1, Math.round(baseCv.width * sc));
+        snap.height = Math.max(1, Math.round(baseCv.height * sc));
+        const sctx = snap.getContext("2d");
+        sctx.fillStyle = "#ffffff";
+        sctx.fillRect(0, 0, snap.width, snap.height);
+        sctx.drawImage(baseCv, 0, 0, snap.width, snap.height);
+        const sx = snap.width / Math.max(1, state.worldW);
+        const sy = snap.height / Math.max(1, state.worldH);
+        pins.forEach((p, i) => {
+          const px = p.x * sx;
+          const py = p.y * sy;
+          const col = p.status === "done" ? "#16a34a" : (p.status === "fixing" ? "#d97706" : "#dc2626");
+          sctx.beginPath();
+          sctx.arc(px, py, 10, 0, Math.PI * 2);
+          sctx.fillStyle = col;
+          sctx.fill();
+          sctx.lineWidth = 2;
+          sctx.strokeStyle = "#ffffff";
+          sctx.stroke();
+          sctx.fillStyle = "#ffffff";
+          sctx.font = "bold 10px sans-serif";
+          sctx.textAlign = "center";
+          sctx.textBaseline = "middle";
+          sctx.fillText(String(i + 1), px, py);
+        });
+        mapSnapshot = snap.toDataURL("image/jpeg", 0.85);
+      }
+    } catch (_) {}
+
+    const stLabels = { open: "Cần xử lý", fixing: "Đang khắc phục", done: "Đã đạt NT", info: "Ghi chú" };
+    const rowsHtml = pins.map((p, idx) => {
+      const lay = getLayer(p.layerId);
+      const code = p.qcCode || generateNextQcCode(p.layerId);
+      const photos = Array.isArray(p.photos) ? p.photos : [];
+      const beforePh = photos.filter((x) => x.phase !== "after");
+      const afterPh = photos.filter((x) => x.phase === "after");
+      const renderPh = (arr) => arr.length
+        ? arr.map((ph) => '<img src="' + ph.dataUrl + '" style="width:115px;height:86px;object-fit:cover;border:1px solid #cbd5e1;border-radius:4px;margin:2px;">').join("")
+        : '<span style="color:#94a3b8;font-size:11px;">Chưa có ảnh</span>';
+      return (
+        '<tr>' +
+          '<td style="text-align:center;font-weight:700;">' + (idx + 1) + '<br><small style="color:#0284c7;">' + escapeHtml(code) + '</small></td>' +
+          '<td><strong>' + escapeHtml(lay ? lay.name : "Mặt bằng") + '</strong><br><small>' + escapeHtml(stLabels[p.status || "info"] || "Ghi chú") + '</small></td>' +
+          '<td style="white-space:pre-wrap;">' + escapeHtml(p.text || "") + '</td>' +
+          '<td style="text-align:center;">' + renderPh(beforePh) + '</td>' +
+          '<td style="text-align:center;">' + renderPh(afterPh) + '</td>' +
+        '</tr>'
+      );
+    }).join("");
+
+    const win = window.open("", "_blank");
+    if (!win) {
+      showToast("Trình duyệt đang chặn cửa sổ mới — hãy cho phép popup để in Biên bản PDF!");
+      return;
+    }
+    const todayStr = todayIsoDate();
+    const docHtml = '<!DOCTYPE html><html lang="vi"><head><meta charset="UTF-8"><title>Biên bản Punch-list Nghiệm thu — ' + todayStr + '</title>' +
+      '<style>body{font-family:Arial,sans-serif;color:#0f172a;margin:16px;font-size:12px;}h1{font-size:16px;margin:0 0 4px;text-align:center;}' +
+      '.meta{text-align:center;color:#475569;margin-bottom:12px;font-size:11.5px;}table{width:100%;border-collapse:collapse;margin-top:10px;}' +
+      'th,td{border:1px solid #94a3b8;padding:6px;vertical-align:top;}th{background:#f1f5f9;font-size:11.5px;}' +
+      '.map-box{text-align:center;margin:10px 0;}.map-box img{max-width:100%;max-height:360px;border:1px solid #64748b;}' +
+      '.signs{display:grid;grid-template-columns:1fr 1fr 1fr;gap:16px;margin-top:26px;text-align:center;page-break-inside:avoid;}' +
+      '@media print{.no-print{display:none;}}</style></head><body>' +
+      '<div class="no-print" style="text-align:right;margin-bottom:10px;"><button onclick="window.print()" style="padding:7px 14px;background:#0284c7;color:#fff;border:none;border-radius:6px;cursor:pointer;font-weight:700;">🖨️ In / Lưu thành PDF</button></div>' +
+      '<h1>BIÊN BẢN KIỂM TRA NGHIỆM THU MẶT BẰNG &amp; DANH MỤC LỖI (PUNCH-LIST)</h1>' +
+      '<div class="meta">Dự án: Khối Horizon — Bản vẽ: ' + escapeHtml(state.pdfName || "H-SS4-04-001") + ' · Ngày lập: ' + todayStr + ' · Người lập: ' + escapeHtml(roleCfg.operatorName || getRoleMeta(roleCfg.role).name) + ' · Tổng điểm: ' + pins.length + '</div>' +
+      (mapSnapshot ? ('<div class="map-box"><img src="' + mapSnapshot + '" alt="Sơ đồ vị trí lỗi"></div>') : '') +
+      '<table><thead><tr><th style="width:58px;">STT / Mã</th><th style="width:140px;">Lớp &amp; Trạng thái</th><th>Nội dung lỗi / Yêu cầu khắc phục</th><th style="width:130px;">Ảnh TRƯỚC xử lý</th><th style="width:130px;">Ảnh SAU xử lý</th></tr></thead><tbody>' +
+      rowsHtml + '</tbody></table>' +
+      '<div class="signs">' +
+        '<div><strong>ĐẠI DIỆN TỔNG THẦU PHÚ XUÂN</strong><br><small>(Ký, ghi rõ họ tên)</small><div style="height:64px;"></div><div>Mai Văn Tài</div></div>' +
+        '<div><strong>ĐẠI DIỆN NHÀ THẦU NCONS</strong><br><small>(Ký, ghi rõ họ tên)</small><div style="height:64px;"></div><div>Vũ Thành Trung</div></div>' +
+        '<div><strong>BỘ PHẬN QA / QC HIỆN TRƯỜNG</strong><br><small>(Ký, ghi rõ họ tên)</small><div style="height:64px;"></div><div>' + escapeHtml(roleCfg.operatorName || "") + '</div></div>' +
+      '</div></body></html>';
+    win.document.open();
+    win.document.write(docHtml);
+    win.document.close();
+  }
+
+  const GUIDE_SECTIONS = {
+    overview:
+      '<h4>1. Giới thiệu Horizon PDF Vector v2.0.20</h4>' +
+      '<p>Ứng dụng chạy trực tiếp trên trình duyệt (PC, Galaxy Note/S Pen, iPhone/iPad) — không cần cài đặt, dữ liệu lưu riêng theo từng file PDF và có thể đồng bộ nhiều máy qua Supabase Cloud.</p>' +
+      '<h4>2. Phân quyền theo 6 Phòng ban (🔐 góc trên phải)</h4>' +
+      '<ul>' +
+        '<li><strong>👑 Chỉ huy trưởng / Admin:</strong> Toàn quyền mọi chức năng, đặt mã PIN bảo vệ và chốt khóa công.</li>' +
+        '<li><strong>📐 Kỹ thuật thi công (KTTC):</strong> Vẽ phân khu, tách khối lượng, cập nhật tiến độ Ncons, tạo ghim lỗi hiện trường.</li>' +
+        '<li><strong>🔍 QA / QC &amp; Nghiệm thu:</strong> Bật/tắt 7 lớp nghiệm thu, chụp ảnh Trước–Sau, duyệt đạt NT &amp; xuất Biên bản Punch-list PDF.</li>' +
+        '<li><strong>👷 Hành chính / Nhân sự:</strong> Quản lý Danh bạ CN, chấm công bằng ảnh Vào/Tan ca, chốt khóa công ngày &amp; bảng lương tháng.</li>' +
+        '<li><strong>💰 QS / Kế toán:</strong> Theo dõi tiến độ, công nhật, chỉnh đơn giá, Tạm ứng, Thưởng/Phạt và xuất CSV bảng lương.</li>' +
+        '<li><strong>👁️ Ban QLDA / Tổng thầu (Chỉ xem):</strong> Chế độ Read-only an toàn để kiểm tra bản vẽ, ảnh lỗi và xuất PDF/Biên bản.</li>' +
+      '</ul>',
+    draw:
+      '<h4>Vẽ đa lớp, Khoanh lai Hybrid Lasso &amp; Bút S Pen</h4>' +
+      '<ol>' +
+        '<li>Bấm <strong>📄 Nạp PDF</strong> để mở bản vẽ kết cấu móng gốc (giữ nét CAD vector 100%).</li>' +
+        '<li>Chọn lớp màu ở tầng 1 thanh công cụ dưới (mỗi màu đại diện cho 1 tổ đội / phân khu).</li>' +
+        '<li>Dùng <strong>✏️ Khoanh (Hybrid Lasso)</strong> để vừa vẽ tự do vừa chuyển sang nét thẳng nhiều điểm, có khóa góc 90° và kính lúp 3× trên điện thoại.</li>' +
+        '<li>Dùng <strong>✍️ Viết tay</strong> để ghi chú bằng bút S Pen hoặc bật <strong>⌨️ Bàn phím</strong> để gõ ghi chú nhiều dòng trực tiếp lên mặt bằng.</li>' +
+        '<li>Chuyển sang tab <strong>📑 Tách</strong> để xem diện tích m² từng tổ/lớp và bấm <strong>🖨️ In / PDF</strong> xuất PDF Vector gốc 100%.</li>' +
+      '</ol>',
+    qc:
+      '<h4>Kiểm tra Nghiệm thu Mặt bằng (7 lớp) &amp; Biên bản Punch-list PDF</h4>' +
+      '<ol>' +
+        '<li>Bấm <strong>📷 Nghiệm thu</strong> trên thanh trên cùng → bấm <strong>✅ Nạp 7 lớp Nghiệm thu</strong> (Thép chờ, Hố H1/H2, Nứt mạch ngừng, Cắt trám ty, Defect BT, Tháo cốp pha, Dọn vệ sinh).</li>' +
+        '<li>Chọn công cụ <strong>📝 Ghim chữ</strong>, chấm đúng vị trí lỗi trên mặt bằng → nhập mô tả và bấm <strong>📷 Chụp/Thêm ảnh</strong> từ điện thoại.</li>' +
+        '<li>Bấm trực tiếp vào nhãn <strong>TRƯỚC / SAU</strong> trên ảnh thu nhỏ để phân loại ảnh Trước xử lý và Sau xử lý. Hệ thống tự sinh mã lỗi (VD: <code>TC-01</code>, <code>H12-02</code>).</li>' +
+        '<li>Khi đi bàn giao với Tổng thầu Phú Xuân, mở <strong>📷 Nghiệm thu</strong> → bấm <strong>🖨️ Biên bản Punch-list PDF</strong> để in/lưu biên bản có sơ đồ chấm đỏ, ảnh Trước–Sau và khung ký tên.</li>' +
+      '</ol>',
+    labor:
+      '<h4>Chấm công ảnh Vào/Tan ca, Tách người &amp; Bảng lương tháng</h4>' +
+      '<ol>' +
+        '<li>Mở tab <strong>👷 Công nhật</strong> → bấm <strong>👥 Danh bạ CN</strong> để nhập danh sách công nhân kèm ảnh chân dung (hoặc dùng <em>Nhập nhanh nhiều người</em>).</li>' +
+        '<li>Đầu ca &amp; cuối ca, bấm <strong>📷 Chấm công ảnh</strong> → chọn <strong>🌅 Ảnh Vào ca</strong> / <strong>🌇 Ảnh Tan ca</strong> → tải ảnh chụp cả tổ (ảnh tự đóng dấu ngày/giờ/tổ đội).</li>' +
+        '<li>Kéo khung quanh từng công nhân trên ảnh (hoặc bấm <strong>✨ Tự tách khuôn mặt</strong>), đối chiếu song song với ảnh danh bạ để ghép tên → bấm <strong>✅ Áp vào bảng chấm công ngày</strong>.</li>' +
+        '<li>Cuối ngày bấm <strong>🔒 Chốt khóa ngày</strong> để khóa chỉnh sửa, và bấm <strong>🔄 Đẩy sang phiếu năng suất</strong> để chấm điểm hiệu suất theo định mức TT 12/2021/TT-BXD (phân biệt rõ Công sản lượng chính vs Phát sinh/Sửa lỗi).</li>' +
+        '<li>Cuối tháng bấm <strong>📅 Tổng hợp tháng</strong> để xem ma trận 31 ngày, nhập <strong>Tạm ứng / Thưởng–Phạt</strong> ra cột <strong>Thực lĩnh</strong>, Copy Zalo hoặc xuất file <strong>CSV bảng lương Excel</strong>.</li>' +
+      '</ol>',
+    cloud:
+      '<h4>Lưu trữ 3 tầng, Đồng bộ Supabase Cloud &amp; Lưu file trên iPhone</h4>' +
+      '<ul>' +
+        '<li><strong>Tự động lưu theo từng PDF:</strong> Mỗi bản PDF có kho lớp vẽ, ghim lỗi, tiến độ và chấm công riêng trong máy. Chuyển qua lại trong hộp thoại <strong>💾 Lưu</strong>.</li>' +
+        '<li><strong>Đồng bộ nhiều máy (☁️ Cloud):</strong> Chạy file <code>SUPABASE_SETUP.sql</code> trên Supabase, nhập URL + Anon Key + Mã phòng bí mật, sau đó gửi mã nối nhanh <code>HZC1:...</code> cho các máy khác trong công trường.</li>' +
+        '<li><strong>iPhone / iPad (iOS):</strong> Khi xuất PDF hoặc CSV, dùng nút <em>Chia sẻ / Lưu vào Tệp (Zalo)</em> trong hộp thoại Tệp sẵn sàng.</li>' +
+      '</ul>'
+  };
+
+  function openUserGuideModal(tabKey) {
+    const key = GUIDE_SECTIONS[tabKey] ? tabKey : "overview";
+    if ($("guideContentBody")) $("guideContentBody").innerHTML = GUIDE_SECTIONS[key];
+    document.querySelectorAll("#guideTabsRow [data-guide-tab]").forEach((b) => {
+      b.classList.toggle("is-active", b.dataset.guideTab === key);
+    });
+    openModal("modalUserGuide");
+  }
+
   function renderLaborView() {
     const kpiBox = $("laborKpiStrip");
     const benchBox = $("laborTeamBench");
@@ -5650,7 +7414,10 @@
     const teamSel = $("laborTeamFilter");
     if (teamSel) {
       const curTeam = teamSel.value || "all";
-      const allTeams = Array.from(new Set(state.laborLogs.map((l) => (l.team && l.team.trim()) ? l.team.trim() : "Chưa rõ tổ đội"))).sort();
+      const allTeams = Array.from(new Set([
+        ...state.laborLogs.map((l) => (l.team && l.team.trim()) ? l.team.trim() : "Chưa rõ tổ đội"),
+        ...(state.workerDirectory || []).map((w) => (w.team && w.team.trim()) ? w.team.trim() : "Chưa rõ tổ đội")
+      ])).sort();
       teamSel.innerHTML = '<option value="all">Tất cả tổ đội</option>' +
         allTeams.map((t) => '<option value="' + escapeHtml(t) + '"' + (curTeam === t ? " selected" : "") + '>' + escapeHtml(t) + '</option>').join("");
     }
@@ -5687,6 +7454,8 @@
         '<span class="kpi-val"><span class="kpi-good">' + sum.goodCount + '</span> / <span class="kpi-bad">' + sum.lowCount + '</span></span>' +
         '<span class="kpi-sub">Đạt ≥90% vs &lt;90% định mức</span>' +
       '</div>';
+
+    renderAttendanceBoard();
 
     if (benchBox) {
       if (sum.teams.length === 0) {
@@ -5735,6 +7504,7 @@
         '<div class="labor-card-top">' +
           '<div class="labor-card-title">' +
             escapeHtml(l.workName) +
+            (l.costType === "rework" ? '<span class="cost-type-badge cost-type-rework">🔧 Phát sinh / Sửa lỗi</span>' : '<span class="cost-type-badge cost-type-prod">🏗️ Sản lượng chính</span>') +
             (linkedTask ? '<span class="doc-badge is-cloud">📊 ' + escapeHtml(linkedTask.name) + '</span>' : "") +
             otBadge +
           '</div>' +
@@ -5844,6 +7614,7 @@
     $("laborTeamInput").value = existing ? existing.team : (pf.team || "");
     $("laborTaskLinkSelect").value = existing ? (existing.taskId || "") : (pf.taskId || "");
     populateLaborNormPresets();
+    if ($("laborCostTypeSelect")) $("laborCostTypeSelect").value = existing ? (existing.costType || "production") : (pf.costType || "production");
     $("laborWorkNameInput").value = existing ? existing.workName : (pf.workName || "");
     $("laborNormPreset").value = pf.normRefId || "";
     const refHint = pf.normRefId ? LABOR_NORM_REFS.find((x) => x.id === pf.normRefId) : null;
@@ -5885,6 +7656,7 @@
       date: $("laborItemDateInput").value || todayIsoDate(),
       team,
       taskId: $("laborTaskLinkSelect").value || "",
+      costType: ($("laborCostTypeSelect") && $("laborCostTypeSelect").value === "rework") ? "rework" : "production",
       workName,
       workers: Math.max(0.5, parseFloat($("laborWorkersInput").value) || 1),
       hoursPerWorker: Math.max(0, Math.min(24, rawHours === "" ? 8 : (parseFloat(rawHours) || 0))),
@@ -6649,6 +8421,148 @@
     });
     populateLaborNormPresets();
     if ($("btnLaborNormTable")) $("btnLaborNormTable").addEventListener("click", openNormRefModal);
+
+    // v2.0.18: Worker Directory & Group Photo Attendance bindings
+    if ($("btnLaborWorkerDir")) $("btnLaborWorkerDir").addEventListener("click", openWorkerDirModal);
+    if ($("btnLaborPhotoCheck")) $("btnLaborPhotoCheck").addEventListener("click", () => openPhotoAttendanceModal("in", laborSelectedDate));
+
+    // v2.0.19: Monthly Attendance Summary Matrix bindings
+    if ($("btnLaborMonthlyMatrix")) $("btnLaborMonthlyMatrix").addEventListener("click", () => openMonthlyAttendanceModal((laborSelectedDate || todayIsoDate()).slice(0, 7)));
+    if ($("maMonthInput")) $("maMonthInput").addEventListener("change", () => {
+      if ($("maMonthInput").value) {
+        maSelectedMonth = $("maMonthInput").value;
+        renderMonthlyAttendanceMatrix();
+      }
+    });
+    if ($("btnMaPrevMonth")) $("btnMaPrevMonth").addEventListener("click", () => {
+      maSelectedMonth = shiftYearMonth(maSelectedMonth, -1);
+      renderMonthlyAttendanceMatrix();
+    });
+    if ($("btnMaNextMonth")) $("btnMaNextMonth").addEventListener("click", () => {
+      maSelectedMonth = shiftYearMonth(maSelectedMonth, 1);
+      renderMonthlyAttendanceMatrix();
+    });
+    if ($("maTeamFilter")) $("maTeamFilter").addEventListener("change", renderMonthlyAttendanceMatrix);
+    if ($("maCellMode")) $("maCellMode").addEventListener("change", renderMonthlyAttendanceMatrix);
+    if ($("btnMaCopyZalo")) $("btnMaCopyZalo").addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(buildMonthlyAttendanceZaloSummary()); showToast("Đã copy bảng tổng hợp chấm công tháng Zalo!"); }
+      catch (_) { showToast("Không copy tự động được — hãy kiểm tra quyền clipboard"); }
+    });
+    if ($("btnMaExportCsv")) $("btnMaExportCsv").addEventListener("click", exportMonthlyAttendanceCsv);
+
+    if ($("wdAvatarInput")) $("wdAvatarInput").addEventListener("change", async (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (!f) return;
+      try {
+        const dataUrl = await compressImageFileToDataUrl(f, 180, 0.72);
+        updateWdAvatarPreview(dataUrl);
+      } catch (_) {
+        showToast("Không đọc được ảnh chân dung");
+      }
+    });
+    if ($("btnWdAvatarClear")) $("btnWdAvatarClear").addEventListener("click", () => {
+      if ($("wdAvatarInput")) $("wdAvatarInput").value = "";
+      updateWdAvatarPreview("");
+    });
+    if ($("btnWdSave")) $("btnWdSave").addEventListener("click", saveWorkerFromForm);
+    if ($("btnWdReset")) $("btnWdReset").addEventListener("click", resetWorkerForm);
+    if ($("btnWdToggleBulk")) $("btnWdToggleBulk").addEventListener("click", () => {
+      const w = $("wdBulkWrap");
+      if (w) w.style.display = w.style.display === "none" ? "block" : "none";
+    });
+    if ($("btnWdBulkClose")) $("btnWdBulkClose").addEventListener("click", () => {
+      if ($("wdBulkWrap")) $("wdBulkWrap").style.display = "none";
+    });
+    if ($("btnWdBulkImport")) $("btnWdBulkImport").addEventListener("click", bulkImportWorkers);
+    if ($("wdSearchInput")) $("wdSearchInput").addEventListener("input", renderWorkerDirList);
+
+    if ($("btnPaShiftIn")) $("btnPaShiftIn").addEventListener("click", () => setPaShift("in"));
+    if ($("btnPaShiftOut")) $("btnPaShiftOut").addEventListener("click", () => setPaShift("out"));
+    if ($("paDateInput")) $("paDateInput").addEventListener("change", () => {
+      paCurrentDate = $("paDateInput").value || todayIsoDate();
+      setPaShift(paCurrentShift);
+    });
+    if ($("paTimeInput")) $("paTimeInput").addEventListener("change", () => {
+      const day = ensureAttendanceDay(paCurrentDate);
+      const f = getActivePaShiftFields(day);
+      day[f.timeKey] = $("paTimeInput").value || f.defaultTime;
+      markDirty();
+    });
+    if ($("paTeamInput")) $("paTeamInput").addEventListener("input", () => {
+      const day = ensureAttendanceDay(paCurrentDate);
+      const f = getActivePaShiftFields(day);
+      day[f.teamKey] = $("paTeamInput").value.trim();
+      markDirty();
+    });
+    if ($("paPhotoInput")) $("paPhotoInput").addEventListener("change", (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (f) handlePaPhotoUpload(f);
+      e.target.value = "";
+    });
+    if ($("btnPaAutoDetect")) $("btnPaAutoDetect").addEventListener("click", autoDetectFacesInPaPhoto);
+    if ($("btnPaClearCrops")) $("btnPaClearCrops").addEventListener("click", () => {
+      const day = ensureAttendanceDay(paCurrentDate);
+      const f = getActivePaShiftFields(day);
+      if (!day[f.cropsKey].length) return;
+      if (!window.confirm("Xóa toàn bộ khung tách của ca đang chọn?")) return;
+      day[f.cropsKey] = [];
+      markDirty();
+      renderPaCropsList();
+      drawPaCanvas();
+    });
+    if ($("btnPaOpenDir")) $("btnPaOpenDir").addEventListener("click", openWorkerDirModal);
+    if ($("btnPaApplyAttendance")) $("btnPaApplyAttendance").addEventListener("click", applyPhotoAttendanceToDay);
+
+    const paCanvas = $("paCropCanvas");
+    if (paCanvas) {
+      const getNormPt = (ev) => {
+        const rect = paCanvas.getBoundingClientRect();
+        const x = Math.max(0, Math.min(1, (ev.clientX - rect.left) / Math.max(1, rect.width)));
+        const y = Math.max(0, Math.min(1, (ev.clientY - rect.top) / Math.max(1, rect.height)));
+        return { x, y };
+      };
+      paCanvas.addEventListener("pointerdown", (ev) => {
+        if (!paLoadedImage) return;
+        ev.preventDefault();
+        try { paCanvas.setPointerCapture(ev.pointerId); } catch (_) {}
+        const pt = getNormPt(ev);
+        paDragState = { startX: pt.x, startY: pt.y, curX: pt.x, curY: pt.y };
+        drawPaCanvas();
+      });
+      paCanvas.addEventListener("pointermove", (ev) => {
+        if (!paDragState) return;
+        ev.preventDefault();
+        const pt = getNormPt(ev);
+        paDragState.curX = pt.x;
+        paDragState.curY = pt.y;
+        drawPaCanvas();
+      });
+      const finishPaDrag = (ev) => {
+        if (!paDragState) return;
+        ev.preventDefault();
+        const x = Math.min(paDragState.startX, paDragState.curX);
+        const y = Math.min(paDragState.startY, paDragState.curY);
+        const w = Math.abs(paDragState.curX - paDragState.startX);
+        const h = Math.abs(paDragState.curY - paDragState.startY);
+        paDragState = null;
+        if (w >= 0.025 && h >= 0.025) {
+          const box = { x, y, w, h };
+          const thumb = cropRegionFromPaImage(box);
+          const day = ensureAttendanceDay(paCurrentDate);
+          const f = getActivePaShiftFields(day);
+          day[f.cropsKey].push({
+            id: "cr_" + Date.now() + "_" + Math.random().toString(36).slice(2, 5),
+            box, thumb, workerId: "", label: ""
+          });
+          markDirty();
+          renderPaCropsList();
+        }
+        drawPaCanvas();
+      };
+      paCanvas.addEventListener("pointerup", finishPaDrag);
+      paCanvas.addEventListener("pointercancel", () => { paDragState = null; drawPaCanvas(); });
+    }
+
     if ($("normRefSearchInput")) $("normRefSearchInput").addEventListener("input", renderNormRefList);
     if ($("laborNormPreset")) $("laborNormPreset").addEventListener("change", () => {
       const refId = $("laborNormPreset").value;
@@ -6789,6 +8703,40 @@
     if ($("btnQcLoadLayersInModal")) $("btnQcLoadLayersInModal").addEventListener("click", loadQcInspectionLayers);
     if ($("qcLayerFilter")) $("qcLayerFilter").addEventListener("change", renderQcGallery);
     if ($("qcStatusFilter")) $("qcStatusFilter").addEventListener("change", renderQcGallery);
+
+    // v2.0.20: RBAC Role Access, Punch-list PDF & In-App User Guide bindings
+    if ($("btnRoleSwitch")) $("btnRoleSwitch").addEventListener("click", openRoleAccessModal);
+    if ($("btnRoleSaveOperator")) $("btnRoleSaveOperator").addEventListener("click", () => {
+      roleCfg.operatorName = ($("roleOperatorNameInput") ? $("roleOperatorNameInput").value : "").trim();
+      saveRoleCfg();
+      applyRolePermissions();
+      renderRoleAccessModal();
+      showToast("Đã lưu tên cán bộ: " + (roleCfg.operatorName || "(trống)"));
+    });
+    if ($("btnRoleSetPin")) $("btnRoleSetPin").addEventListener("click", () => {
+      if (!requirePerm("cloud_admin", "đặt/đổi mã PIN phân quyền")) return;
+      const pin = ($("rolePinInput") ? $("rolePinInput").value : "").trim();
+      if (pin.length < 4) { showToast("Mã PIN cần tối thiểu 4 ký tự"); return; }
+      roleCfg.pin = pin;
+      saveRoleCfg();
+      if ($("rolePinInput")) $("rolePinInput").value = "";
+      renderRoleAccessModal();
+      showToast("🔒 Đã đặt mã PIN bảo vệ phân quyền!");
+    });
+    if ($("btnRoleClearPin")) $("btnRoleClearPin").addEventListener("click", () => {
+      if (!requirePerm("cloud_admin", "gỡ mã PIN phân quyền")) return;
+      roleCfg.pin = "";
+      saveRoleCfg();
+      renderRoleAccessModal();
+      showToast("🔓 Đã gỡ mã PIN phân quyền");
+    });
+    if ($("btnHelpGuide")) $("btnHelpGuide").addEventListener("click", () => openUserGuideModal("overview"));
+    document.querySelectorAll("#guideTabsRow [data-guide-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => openUserGuideModal(btn.dataset.guideTab));
+    });
+    if ($("btnQcExportPdf")) $("btnQcExportPdf").addEventListener("click", exportQcPunchListPdf);
+    applyRolePermissions();
+
     if ($("btnQcCopyZalo")) $("btnQcCopyZalo").addEventListener("click", async () => {
       try { await navigator.clipboard.writeText(buildQcZaloReport()); showToast("Đã copy báo cáo nghiệm thu Zalo!"); }
       catch (_) { showToast("Không copy tự động được — hãy kiểm tra quyền clipboard"); }
@@ -7308,7 +9256,17 @@
 
   // Expose safe read/debug API for automated QA agents
   window.__HORIZON_DEBUG__ = {
-    version: "2.0.17",
+    version: "2.0.20",
+    ROLE_DEFS,
+    hasPerm,
+    openRoleAccessModal,
+    openUserGuideModal,
+    exportQcPunchListPdf,
+    openMonthlyAttendanceModal,
+    computeMonthlyAttendanceData,
+    openWorkerDirModal,
+    openPhotoAttendanceModal,
+    renderAttendanceBoard,
     LABOR_NORM_REFS,
     HORIZON_BB3012_TASKS,
     QC_INSPECTION_LAYERS,
@@ -7328,6 +9286,8 @@
       layerCount: state.layers.length,
       progressTaskCount: (state.progressTasks || []).length,
       laborLogCount: (state.laborLogs || []).length,
+      workerCount: (state.workerDirectory || []).length,
+      attendanceDayCount: Object.keys(state.attendanceDays || {}).length,
       mmPerWorldPx: state.mmPerWorldPx,
       hasPdf: !!pdfPage,
       currentTab,

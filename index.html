@@ -7,7 +7,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#0f172a">
 <title>Horizon PDF Vector — Đa Lớp &amp; S Pen</title>
-<link rel="stylesheet" href="./styles.css?v=2.0.17">
+<link rel="stylesheet" href="./styles.css?v=2.0.20">
 </head>
 <body>
 
@@ -48,6 +48,8 @@
     </button>
     <button id="btnSearchToggle" class="btn-icon" type="button" title="Tìm chữ trong PDF">🔍</button>
     <button id="btnZoomH2" type="button" title="Zoom Khối H2">H2</button>
+    <button id="btnRoleSwitch" class="role-btn-pill" type="button" title="Chuyển vai trò &amp; Phân quyền phòng ban theo chức năng">👑 Chỉ huy trưởng</button>
+    <button id="btnHelpGuide" type="button" title="Mở hướng dẫn sử dụng nhanh cho từng phòng ban">📖 Hướng dẫn</button>
   </header>
 
   <!-- ===== Main Workspace ===== -->
@@ -287,7 +289,10 @@
     <section id="viewLabor" class="tab-view" aria-label="Quản lý công nhật và hiệu suất công nhân">
       <div class="panel-toolbar">
         <div class="panel-toolbar-group">
-          <button id="btnLaborAdd" class="btn-primary" type="button">➕ Chấm công nhật</button>
+          <button id="btnLaborAdd" class="btn-primary" type="button">➕ Phiếu năng suất</button>
+          <button id="btnLaborPhotoCheck" class="btn-primary" type="button" title="Chấm công trực quan bằng ảnh Vào ca / Tan ca và tách công nhân từ ảnh chụp cả tổ">📷 Chấm công ảnh</button>
+          <button id="btnLaborWorkerDir" type="button" title="Quản lý danh bạ công nhân kèm ảnh chân dung và đơn giá công">👥 Danh bạ CN</button>
+          <button id="btnLaborMonthlyMatrix" type="button" title="Xem bảng tổng hợp chấm công theo tháng (ma trận 31 ngày × từng công nhân) và tính lương tháng">📅 Tổng hợp tháng</button>
           <div class="date-nav-group">
             <button id="btnLaborPrevDay" class="btn-icon" type="button" title="Ngày hôm trước">◀</button>
             <input type="date" id="laborDateInput" aria-label="Chọn ngày công nhật">
@@ -311,6 +316,7 @@
       </div>
       <div class="panel-scroll">
         <div class="kpi-strip" id="laborKpiStrip"></div>
+        <div class="att-board-card" id="laborAttendanceBoard"></div>
         <div class="labor-eff-card" id="laborTeamBench"></div>
         <div class="labor-list" id="laborList"></div>
       </div>
@@ -401,7 +407,7 @@
 <div id="modalSave" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="modalSaveTitle">
   <div class="modal-card">
     <div class="modal-head">
-      <h3 id="modalSaveTitle">💾 Lưu &amp; Mở lại dự án (3 tầng) <small style="color:#38bdf8;font-weight:500;font-size:11px;">v2.0.17</small></h3>
+      <h3 id="modalSaveTitle">💾 Lưu &amp; Mở lại dự án (3 tầng) <small style="color:#38bdf8;font-weight:500;font-size:11px;">v2.0.20</small></h3>
       <button class="modal-close" data-close="modalSave" type="button">✕</button>
     </div>
     <div class="modal-body">
@@ -872,6 +878,13 @@
         <select id="laborTaskLinkSelect"></select>
       </div>
       <div class="form-row">
+        <label for="laborCostTypeSelect">Phân loại chi phí nhân công</label>
+        <select id="laborCostTypeSelect">
+          <option value="production">🏗️ Công sản lượng chính (theo hạng mục)</option>
+          <option value="rework">🔧 Công phát sinh / Sửa lỗi / Vệ sinh</option>
+        </select>
+      </div>
+      <div class="form-row">
         <label for="laborWorkNameInput">Công việc hoàn thành trong ngày *</label>
         <input type="text" id="laborWorkNameInput" placeholder="VD: Lắp dựng cốp pha vách W-250A, Vá lỗ ty bể H2...">
       </div>
@@ -1005,6 +1018,7 @@
           <option value="photos">📷 Chỉ điểm có ảnh</option>
         </select>
         <button id="btnQcCopyZalo" type="button">📋 Copy Zalo QC</button>
+        <button id="btnQcExportPdf" class="btn-primary" type="button" title="Xuất Biên bản Nghiệm thu Punch-list PDF kèm ảnh Trước–Sau và ảnh vị trí bản vẽ">🖨️ Biên bản Punch-list PDF</button>
       </div>
       <div class="kpi-strip" id="qcKpiStrip"></div>
       <div id="qcGalleryList" class="qc-list"></div>
@@ -1032,6 +1046,238 @@
   </div>
 </div>
 
+<!-- Worker Directory Modal (v2.0.18) -->
+<div id="modalWorkerDir" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="modalWorkerDirTitle">
+  <div class="modal-card" style="max-width:740px;">
+    <div class="modal-head">
+      <h3 id="modalWorkerDirTitle">👥 Danh bạ Công nhân &amp; Ảnh chân dung</h3>
+      <button class="modal-close" data-close="modalWorkerDir" type="button">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="wd-form-box">
+        <input type="hidden" id="wdEditId" value="">
+        <div class="wd-form-top">
+          <div class="wd-avatar-pick">
+            <img id="wdAvatarPreview" alt="Ảnh chân dung công nhân" style="display:none;">
+            <div id="wdAvatarPlaceholder">👷</div>
+            <label for="wdAvatarInput" class="preset-btn" style="cursor:pointer;font-size:11px;padding:4px 7px;text-align:center;">📷 Chọn ảnh</label>
+            <input type="file" id="wdAvatarInput" accept="image/*" style="display:none;">
+            <button type="button" id="btnWdAvatarClear" style="font-size:10.5px;padding:2px 6px;display:none;">Xóa ảnh</button>
+          </div>
+          <div style="flex:1;min-width:220px;display:flex;flex-direction:column;gap:7px;">
+            <div class="form-grid-2">
+              <div class="form-row">
+                <label for="wdNameInput">Họ và tên công nhân *</label>
+                <input type="text" id="wdNameInput" placeholder="VD: Nguyễn Văn An">
+              </div>
+              <div class="form-row">
+                <label for="wdCodeInput">Mã CN / SĐT</label>
+                <input type="text" id="wdCodeInput" placeholder="VD: NC-01 hoặc 09xx...">
+              </div>
+            </div>
+            <div class="form-grid-2">
+              <div class="form-row">
+                <label for="wdTeamInput">Tổ đội</label>
+                <input type="text" id="wdTeamInput" placeholder="VD: Tổ Ncons - Khu 1-3">
+              </div>
+              <div class="form-row">
+                <label for="wdTradeInput">Nghề / Bậc thợ</label>
+                <input type="text" id="wdTradeInput" placeholder="VD: Thợ cốp pha, Thợ sắt, Phụ...">
+              </div>
+            </div>
+            <div class="form-grid-2">
+              <div class="form-row">
+                <label for="wdWageInput">Đơn giá công chuẩn (đ / 8h)</label>
+                <input type="number" id="wdWageInput" min="0" step="10000" value="450000">
+              </div>
+              <div class="form-row">
+                <label for="wdNoteInput">Ghi chú</label>
+                <input type="text" id="wdNoteInput" placeholder="CCCD, ca làm, ghi chú...">
+              </div>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <button type="button" id="btnWdSave" class="btn-primary">💾 Lưu công nhân</button>
+              <button type="button" id="btnWdReset">↩️ Nhập mới</button>
+              <button type="button" id="btnWdToggleBulk" title="Dán nhanh danh sách nhiều công nhân cùng lúc">📋 Nhập nhanh nhiều người</button>
+            </div>
+          </div>
+        </div>
+        <div id="wdBulkWrap" style="display:none;border-top:1px solid #334155;padding-top:8px;">
+          <label for="wdBulkInput" style="font-size:11.5px;color:#cbd5e1;display:block;margin-bottom:4px;">
+            Dán mỗi dòng 1 công nhân theo mẫu: <code>Họ tên | Tổ đội | Nghề | Đơn giá</code> (các cột sau có thể bỏ trống)
+          </label>
+          <textarea id="wdBulkInput" rows="4" placeholder="Nguyễn Văn A | Tổ Ncons 1 | Thợ cốp pha | 500000&#10;Trần Văn B | Tổ Ncons 1 | Thợ sắt | 480000"></textarea>
+          <div style="display:flex;gap:6px;margin-top:6px;">
+            <button type="button" id="btnWdBulkImport" class="btn-primary">✅ Thêm toàn bộ danh sách</button>
+            <button type="button" id="btnWdBulkClose">Ẩn</button>
+          </div>
+        </div>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+        <input type="text" id="wdSearchInput" placeholder="Tìm theo tên, mã CN, tổ đội, nghề..." style="flex:1;min-width:180px;">
+        <small id="wdCountBadge" style="color:#94a3b8;font-size:12px;">0 công nhân</small>
+      </div>
+      <div id="wdList" class="wd-list"></div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn-primary" data-close="modalWorkerDir">Đóng</button>
+    </div>
+  </div>
+</div>
+
+<!-- Group Photo Attendance & Worker Extraction Modal (v2.0.18) -->
+<div id="modalPhotoAttendance" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="modalPhotoAttTitle">
+  <div class="modal-card" style="max-width:940px;">
+    <div class="modal-head">
+      <h3 id="modalPhotoAttTitle">📷 Chấm công bằng Ảnh Vào ca / Tan ca &amp; Tách người từ ảnh tổ</h3>
+      <button class="modal-close" data-close="modalPhotoAttendance" type="button">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="pa-toolbar">
+        <button type="button" id="btnPaShiftIn" class="preset-btn is-active">🌅 Ảnh Vào ca</button>
+        <button type="button" id="btnPaShiftOut" class="preset-btn">🌇 Ảnh Tan ca</button>
+        <input type="date" id="paDateInput" aria-label="Ngày chấm công">
+        <input type="time" id="paTimeInput" value="07:00" aria-label="Giờ vào hoặc tan ca" style="width:110px;">
+        <input type="text" id="paTeamInput" placeholder="Tổ đội (VD: Tổ Ncons Khu 1-3)" style="flex:1;min-width:150px;">
+        <label for="paPhotoInput" class="btn-primary" style="cursor:pointer;padding:6px 10px;border-radius:7px;font-size:12px;display:inline-flex;align-items:center;gap:4px;">
+          📸 Chụp / Tải ảnh cả tổ
+        </label>
+        <input type="file" id="paPhotoInput" accept="image/*" style="display:none;">
+      </div>
+      <div class="pa-toolbar">
+        <button type="button" id="btnPaAutoDetect" title="Dùng bộ nhận diện khuôn mặt tích hợp trên trình duyệt để tự khoanh từng người">✨ Tự tách khuôn mặt</button>
+        <button type="button" id="btnPaClearCrops" class="btn-danger" title="Xóa các khung tách của ca đang chọn">🗑️ Xóa khung tách</button>
+        <button type="button" id="btnPaOpenDir" title="Mở danh bạ công nhân để thêm hoặc xem ảnh gốc">👥 Mở Danh bạ CN</button>
+        <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:#cbd5e1;cursor:pointer;"><input type="checkbox" id="chkPaWatermark" checked> 🕒 Đóng dấu ngày/giờ lên ảnh</label>
+        <small id="paStatusHint" style="color:#94a3b8;font-size:11.5px;margin-left:auto;">Kéo khung chữ nhật quanh từng công nhân trên ảnh để tách ảnh chân dung và ghép tên.</small>
+      </div>
+      <div class="pa-workspace">
+        <div class="pa-canvas-wrap" id="paCanvasWrap">
+          <canvas id="paCropCanvas"></canvas>
+          <div id="paEmptyHint" class="pa-empty-hint">
+            <div style="font-size:28px;margin-bottom:6px;">📸</div>
+            <strong>Chưa có ảnh chụp cả tổ cho ca này</strong>
+            <span>Bấm <b>📸 Chụp / Tải ảnh cả tổ</b> ở trên để tải ảnh Vào ca hoặc Tan ca, sau đó kéo chuột / bút S Pen quanh từng người để tách mặt.</span>
+          </div>
+        </div>
+        <div class="pa-side">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+            <strong id="paCropsHeading" style="font-size:12.5px;">👤 Công nhân đã tách (0)</strong>
+            <small style="color:#94a3b8;font-size:11px;">Ảnh cắt ↔ Ảnh danh bạ</small>
+          </div>
+          <div id="paCropsList" class="pa-crops-list"></div>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" data-close="modalPhotoAttendance">Hủy</button>
+      <button type="button" id="btnPaApplyAttendance" class="btn-primary">✅ Áp vào bảng chấm công ngày</button>
+    </div>
+  </div>
+</div>
+
+<!-- Monthly Attendance Summary & Payroll Matrix Modal (v2.0.19) -->
+<div id="modalMonthlyAttendance" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="modalMonthlyAttTitle">
+  <div class="modal-card" style="max-width:1140px;width:96vw;">
+    <div class="modal-head">
+      <h3 id="modalMonthlyAttTitle">📅 Bảng tổng hợp chấm công theo tháng &amp; Bảng lương công nhật</h3>
+      <button class="modal-close" data-close="modalMonthlyAttendance" type="button">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="ma-toolbar">
+        <div class="date-nav-group">
+          <button type="button" id="btnMaPrevMonth" class="btn-icon" title="Tháng trước">◀</button>
+          <input type="month" id="maMonthInput" aria-label="Chọn tháng tổng hợp">
+          <button type="button" id="btnMaNextMonth" class="btn-icon" title="Tháng sau">▶</button>
+        </div>
+        <select id="maTeamFilter" aria-label="Lọc tổ đội theo tháng">
+          <option value="all">Tất cả tổ đội</option>
+        </select>
+        <select id="maCellMode" aria-label="Kiểu hiển thị ô ngày">
+          <option value="pay">Hiển thị: Công quy lương (gồm OT)</option>
+          <option value="hours">Hiển thị: Giờ thường + Giờ OT</option>
+        </select>
+        <button type="button" id="btnMaCopyZalo">📋 Copy Zalo bảng tháng</button>
+        <button type="button" id="btnMaExportCsv" class="btn-primary">⬇️ Xuất CSV bảng lương tháng</button>
+      </div>
+      <div class="kpi-strip" id="maKpiStrip"></div>
+      <div class="ma-legend">
+        <span><i class="ma-legend-dot" style="background:rgba(34,197,94,0.45);"></i>Đủ công (≥1)</span>
+        <span><i class="ma-legend-dot" style="background:rgba(56,189,248,0.5);"></i>Có tăng ca (OT)</span>
+        <span><i class="ma-legend-dot" style="background:rgba(245,158,11,0.5);"></i>Nửa công (&lt;1)</span>
+        <span><i class="ma-legend-dot" style="background:rgba(239,68,68,0.45);"></i>Vắng (V)</span>
+        <span style="margin-left:auto;">💡 Bấm vào ô bất kỳ để nhảy thẳng về ngày đó xem ảnh Vào/Tan ca hoặc sửa công.</span>
+      </div>
+      <div id="maMatrixWrap" class="ma-table-wrap"></div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn-primary" data-close="modalMonthlyAttendance">Đóng</button>
+    </div>
+  </div>
+</div>
+
+<!-- Role-Based Department Access Control Modal (v2.0.20) -->
+<div id="modalRoleAccess" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="modalRoleTitle">
+  <div class="modal-card" style="max-width:860px;">
+    <div class="modal-head">
+      <h3 id="modalRoleTitle">🔐 Phân quyền Phòng ban theo Chức năng (RBAC)</h3>
+      <button class="modal-close" data-close="modalRoleAccess" type="button">✕</button>
+    </div>
+    <div class="modal-body">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <div style="font-size:12px;color:#cbd5e1;">
+          Vai trò hiện tại: <strong id="roleCurrentLabel" style="color:#4ade80;">👑 Chỉ huy trưởng / Admin</strong>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          <input type="text" id="roleOperatorNameInput" placeholder="Tên cán bộ đang thao tác (VD: Vũ Thành Trung)" style="width:240px;font-size:12px;">
+          <button type="button" id="btnRoleSaveOperator">💾 Lưu tên</button>
+        </div>
+      </div>
+      <div id="roleCardsGrid" class="role-grid"></div>
+      <div style="background:rgba(15,23,42,0.72);border:1px solid #334155;border-radius:8px;padding:9px 10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+          <strong style="font-size:12px;">🔑 Mã PIN bảo vệ chuyển sang quyền Quản trị / Nhân sự / QS (tùy chọn)</strong>
+          <small id="rolePinStatus" style="color:#94a3b8;font-size:11px;">Chưa đặt PIN (chuyển tự do)</small>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <input type="password" id="rolePinInput" maxlength="8" placeholder="Nhập PIN mới (VD: 1234)" style="width:180px;font-size:12px;">
+          <button type="button" id="btnRoleSetPin" class="btn-primary">🔒 Đặt / Đổi PIN</button>
+          <button type="button" id="btnRoleClearPin" class="btn-danger">🔓 Gỡ PIN</button>
+        </div>
+      </div>
+      <div style="overflow-x:auto;">
+        <table class="role-matrix-table" id="roleMatrixTable"></table>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn-primary" data-close="modalRoleAccess">Đóng</button>
+    </div>
+  </div>
+</div>
+
+<!-- In-App Quick User Guide Modal (v2.0.20) -->
+<div id="modalUserGuide" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="modalUserGuideTitle">
+  <div class="modal-card" style="max-width:820px;">
+    <div class="modal-head">
+      <h3 id="modalUserGuideTitle">📖 Hướng dẫn sử dụng Horizon PDF Vector v2.0.20</h3>
+      <button class="modal-close" data-close="modalUserGuide" type="button">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="guide-tabs" id="guideTabsRow">
+        <button type="button" class="preset-btn is-active" data-guide-tab="overview">🚀 Tổng quan &amp; Phân quyền</button>
+        <button type="button" class="preset-btn" data-guide-tab="draw">✏️ Vẽ, Tách &amp; S Pen</button>
+        <button type="button" class="preset-btn" data-guide-tab="qc">📷 Nghiệm thu &amp; Punch-list</button>
+        <button type="button" class="preset-btn" data-guide-tab="labor">👷 Chấm công ảnh &amp; Lương tháng</button>
+        <button type="button" class="preset-btn" data-guide-tab="cloud">☁️ Cloud, Lưu &amp; iOS</button>
+      </div>
+      <div id="guideContentBody" class="guide-body"></div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn-primary" data-close="modalUserGuide">Đóng</button>
+    </div>
+  </div>
+</div>
+
 <!-- Print Sheet Container (hidden on screen, shown only when printing Draw view) -->
 <div id="printSheet" aria-hidden="true">
   <img id="printSheetImg" alt="Bản in mặt bằng">
@@ -1043,6 +1289,6 @@
 <!-- Toast Notification -->
 <div id="toast" role="status" aria-live="polite"></div>
 
-<script src="./app.js?v=2.0.17"></script>
+<script src="./app.js?v=2.0.20"></script>
 </body>
 </html>

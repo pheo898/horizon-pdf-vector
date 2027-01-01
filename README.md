@@ -62,3 +62,23 @@ Hãy chỉ sửa đúng file/khối liên quan (hoặc đưa patch rõ ràng) ch
 2. Vào **Project Settings → API** lấy `Project URL` và `Anon / Publishable Key`.
 3. Mở trang web trên GitHub Pages, bấm **`☁️ Cloud`**, dán URL + Key, đặt một **Mã phòng bí mật** (≥4 ký tự, ví dụ `horizon-h2-2026-xyz`) rồi bấm **`🔌 Lưu & Kiểm tra kết nối`**.
 4. Bấm **`📋 Tạo & Copy mã HZC1`** gửi qua Zalo sang iPhone / Note 10+, dán vào ô `HZC1` rồi bấm **`📥 Nối từ mã HZC1`** — tất cả các máy sẽ tự đồng bộ chung kho dữ liệu.
+
+
+## Cập nhật v2.0.18 — Bảng chấm công chi tiết bằng ảnh Vào ca / Tan ca & Danh bạ công nhân
+- **Danh bạ công nhân kèm ảnh chân dung (`👥 Danh bạ CN`)**: lưu Họ tên, Mã CN/SĐT, Tổ đội, Nghề, Đơn giá công chuẩn và ảnh chân dung nén nhẹ (180px JPEG), hỗ trợ dán nhập nhanh nhiều công nhân.
+- **Chấm công bằng ảnh chụp cả tổ (`📷 Chấm công ảnh`)**: tải/chụp riêng **🌅 Ảnh Vào ca** và **🌇 Ảnh Tan ca**, kéo khung trực tiếp (chuột/tay/S Pen) hoặc dùng nút **✨ Tự tách khuôn mặt** để tách từng công nhân từ ảnh cả tổ, đối chiếu song song `[Ảnh tách] ↔ [Ảnh danh bạ]` hoặc bấm `➕ Lưu người này vào Danh bạ`.
+- **Bảng chấm công chi tiết trực quan**: hiển thị ngay trong tab `👷 Công nhật` gồm ảnh tập thể Vào ca/Tan ca, ảnh tách từng người, giờ vào–ra tự tính giờ thường + giờ tăng ca, nút chấm nhanh (`✓ 8h`, `½ 4h`, `🌙 +2h`, `✕`), nút `🔄 Đẩy sang phiếu năng suất`, `📋 Copy Zalo chấm công` và `⬇️ CSV chi tiết`.
+
+
+## Cập nhật v2.0.19 — Bảng tổng hợp chấm công theo tháng & Bảng lương công nhật
+- **Ma trận chấm công 28–31 ngày × từng công nhân (`📅 Tổng hợp tháng` / `📅 Bảng tháng`)**: cột tên công nhân cố định bên trái, cột ngày đánh dấu riêng cuối tuần (T7/CN), tô màu trực quan theo trạng thái (Đủ công / Có OT / Nửa công / Vắng).
+- **2 chế độ hiển thị ô**: Công quy lương (gồm hệ số OT) hoặc Giờ thường + Giờ OT; dòng tổng cuối bảng hiển thị **quân số đi làm từng ngày** và tổng công hành chính, tổng giờ OT, tổng công quy lương, tổng quỹ lương tháng.
+- **Bấm 1 chạm nhảy về ngày**: bấm bất kỳ ô ngày nào trong ma trận để mở ngay bảng chấm công chi tiết ngày đó xem lại ảnh Vào/Tan ca hoặc chỉnh giờ.
+- **Xuất báo cáo cuối tháng**: hỗ trợ **📋 Copy Zalo bảng tháng** và **⬇️ Xuất CSV bảng lương tháng** (mở thẳng bằng Excel, đầy đủ 31 cột ngày + cột tổng lương).
+
+
+## Cập nhật v2.0.20 — Phân quyền Phòng ban (RBAC), Biên bản Punch-list PDF, Watermark & Hướng dẫn sử dụng
+- **Phân quyền 6 phòng ban (`🔐` góc trên phải):** Chỉ huy trưởng/Admin, Kỹ thuật thi công, QA/QC, Hành chính/Nhân sự, QS/Kế toán, Ban QLDA/Tổng thầu (Chỉ xem) kèm mã PIN bảo vệ tùy chọn.
+- **Biên bản Nghiệm thu Punch-list PDF (`🖨️ Biên bản Punch-list PDF`):** tự sinh mã lỗi theo lớp (`TC-01`, `H12-01`...), gắn nhãn ảnh **TRƯỚC / SAU** xử lý và xuất biên bản in/PDF kèm sơ đồ chấm vị trí lỗi + khung ký tên 3 bên.
+- **Chấm công nâng cao:** tự đóng dấu ngày–giờ–tổ đội (watermark) lên ảnh chụp cả tổ, nút **🔒 Chốt khóa ngày**, phân loại **Công sản lượng chính** vs **Phát sinh/Sửa lỗi**, và thêm cột **Tạm ứng / Thưởng–Phạt / Thực lĩnh** trong bảng lương tháng.
+- **Hướng dẫn sử dụng tích hợp:** nút **📖 Hướng dẫn** ngay trên thanh công cụ và file `HUONG_DAN_SU_DUNG.md` đi kèm trong gói.

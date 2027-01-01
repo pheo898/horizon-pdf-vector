@@ -46,3 +46,28 @@ Chưa có trình duyệt headless / Node.js trong môi trường đóng gói, n�
 - Ứng dụng dùng `window.prompt` (5 chỗ) và `window.confirm` (3 chỗ); một số WebView có thể chặn hộp thoại gốc — cân nhắc đổi sang modal nội bộ nếu gặp lỗi.
 - `encodeBase64Utf8()` dùng `btoa()` trên chuỗi byte UTF-8; kiểm tra thêm hiệu năng/bộ nhớ nếu dự án có rất nhiều nét vẽ `ink`.
 - Trên Android (Samsung Galaxy Note 10+), nên kiểm tra trực tiếp bằng Chrome hoặc Samsung Internet thay vì khung xem trong ứng dụng khác.
+
+
+## Kiểm thử v2.0.18 — Chấm công ảnh Vào ca / Tan ca & Danh bạ CN
+- [ ] Mở tab `👷 Công nhật` → `👥 Danh bạ CN`: thêm mới công nhân kèm ảnh chân dung, thử dán nhập nhanh nhiều dòng.
+- [ ] Bấm `📷 Chấm công ảnh`: tải ảnh chụp cả tổ vào **🌅 Ảnh Vào ca**, kéo khung quanh 2–3 người (hoặc bấm `✨ Tự tách khuôn mặt`), ghép tên từ danh bạ hoặc bấm `➕ Lưu người này vào Danh bạ`, bấm `✅ Áp vào bảng chấm công ngày`.
+- [ ] Chuyển sang **🌇 Ảnh Tan ca**, tải ảnh tan ca, tách người và áp vào bảng chấm công → kiểm tra giờ thường & giờ OT tự tính.
+- [ ] Kiểm tra phóng to ảnh khi bấm vào ảnh tổ / ảnh tách / ảnh chân dung, thử nút chấm nhanh `✓ 8h`, `½ 4h`, `🌙 +2h`, `✕`.
+- [ ] Bấm `🔄 Đẩy sang phiếu năng suất`, `📋 Copy Zalo chấm công` và `⬇️ CSV chi tiết`.
+
+
+## Kiểm thử v2.0.19 — Bảng tổng hợp chấm công theo tháng
+- [ ] Trong tab `👷 Công nhật`, bấm `📅 Tổng hợp tháng` (hoặc `📅 Bảng tháng` trên bảng chấm công): kiểm tra KPI tháng và ma trận 31 ngày.
+- [ ] Đổi tháng (`◀`/`▶`), lọc tổ đội, chuyển chế độ hiển thị `Công quy lương` ↔ `Giờ thường + Giờ OT`.
+- [ ] Bấm vào một ô ngày bất kỳ trong bảng tháng → xác nhận đóng modal và chuyển đúng sang bảng chấm công chi tiết ngày đó.
+- [ ] Thử `📋 Copy Zalo bảng tháng` và `⬇️ Xuất CSV bảng lương tháng`.
+
+
+## Kiểm thử v2.0.20 — Phân quyền, Punch-list PDF, Watermark & Tạm ứng/Thực lĩnh
+- [ ] Bấm nút vai trò (`👑 Chỉ huy trưởng`) góc trên phải: chuyển qua từng vai trò (KTTC, QA/QC, Nhân sự, QS, Chỉ xem) và kiểm tra các nút bị khóa đúng ma trận phân quyền.
+- [ ] Thử đặt mã PIN bảo vệ, chuyển sang Chỉ xem rồi chuyển lại Admin → xác nhận hỏi đúng mã PIN.
+- [ ] Tải ảnh cả tổ trong `📷 Chấm công ảnh` với tùy chọn `🕒 Đóng dấu ngày/giờ lên ảnh` → kiểm tra góc dưới phải ảnh có watermark.
+- [ ] Bấm `🔓 Chốt khóa ngày` trên bảng chấm công ngày → xác nhận khóa sửa giờ/nút chấm nhanh.
+- [ ] Mở `📅 Tổng hợp tháng` → nhập Tạm ứng & Thưởng/Phạt → kiểm tra cột Thực lĩnh, KPI và xuất CSV.
+- [ ] Tạo ghim lỗi QC kèm ảnh, đổi nhãn `TRƯỚC` / `SAU` → mở `📷 Nghiệm thu` → bấm `🖨️ Biên bản Punch-list PDF`.
+- [ ] Bấm `📖 Hướng dẫn` trên thanh công cụ → chuyển qua 5 tab hướng dẫn.
