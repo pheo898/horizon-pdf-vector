@@ -7,7 +7,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#0f172a">
 <title>Horizon PDF Vector — Đa Lớp &amp; S Pen</title>
-<link rel="stylesheet" href="./styles.css?v=2.0.7">
+<link rel="stylesheet" href="./styles.css?v=2.0.10">
 </head>
 <body>
 
@@ -132,6 +132,20 @@
       <button id="btnPolyBack" type="button">↶ Lùi</button>
       <button id="btnPolyOrtho" type="button">📐 90°</button>
       <button id="btnPolyCancel" class="btn-danger" type="button">✕ Hủy</button>
+    </div>
+
+    <!-- Hybrid Lasso (Freehand + Straight Multi-point) Action Bar -->
+    <div id="lassoModeBar" class="float-action-bar">
+      <div class="lasso-seg" role="group" aria-label="Chế độ Khoanh">
+        <button id="btnLassoFree" class="btn-primary" type="button" title="Khoanh tự do kéo liền nét (có bắt điểm đầu/cuối)">✏️ Tự do</button>
+        <button id="btnLassoStraight" type="button" title="Khoanh nhiều điểm nét thẳng có Snap và khóa 90°">📏 Nét thẳng</button>
+      </div>
+      <button id="btnLassoSnap" class="btn-primary" type="button" title="Bắt điểm vào đỉnh/cạnh vùng có sẵn">🧲 Snap</button>
+      <button id="btnLassoOrtho" type="button" title="Khóa góc vuông 90° cho nét thẳng (hoặc giữ Shift)">📐 90°</button>
+      <span id="lassoInfoText" style="display:none;font-size:11px;color:#38bdf8;font-weight:600;padding:0 4px;">0 điểm</span>
+      <button id="btnLassoFinish" class="btn-success" type="button" style="display:none;">✓ Khép &amp; Tô</button>
+      <button id="btnLassoBack" type="button" style="display:none;" title="Lùi 1 đỉnh thẳng hoặc 1 nét tự do vừa vẽ">↶ Lùi</button>
+      <button id="btnLassoCancel" class="btn-danger" type="button" style="display:none;">✕ Hủy</button>
     </div>
 
     <!-- Selected Region Action Bar (bottom, never covers selected box) -->
@@ -271,7 +285,7 @@
 <div id="modalSave" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="modalSaveTitle">
   <div class="modal-card">
     <div class="modal-head">
-      <h3 id="modalSaveTitle">💾 Lưu &amp; Mở lại dự án (3 tầng) <small style="color:#38bdf8;font-weight:500;font-size:11px;">v2.0.7</small></h3>
+      <h3 id="modalSaveTitle">💾 Lưu &amp; Mở lại dự án (3 tầng) <small style="color:#38bdf8;font-weight:500;font-size:11px;">v2.0.10</small></h3>
       <button class="modal-close" data-close="modalSave" type="button">✕</button>
     </div>
     <div class="modal-body">
@@ -454,6 +468,14 @@
       <div class="export-preview-wrap">
         <canvas id="drawExportPreview"></canvas>
       </div>
+      <div class="form-row">
+        <label for="drawExpQuality">Chất lượng xuất file PDF</label>
+        <select id="drawExpQuality">
+          <option value="vector">✨ Vector gốc 100% (Siêu nét như file gốc, zoom không vỡ)</option>
+          <option value="hd">🖼️ Ảnh siêu nét HD (4096 px — dùng khi offline / nền tối)</option>
+          <option value="standard">⚡ Ảnh gọn nhẹ (2400 px — dung lượng nhỏ gửi Zalo)</option>
+        </select>
+      </div>
       <div class="form-grid-2">
         <div class="form-row">
           <label for="drawExpCrop">Vùng xuất</label>
@@ -591,6 +613,33 @@
   </div>
 </div>
 
+<!-- Mobile / iOS Export Ready Modal -->
+<div id="modalFileReady" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="modalFileReadyTitle">
+  <div class="modal-card" style="max-width:420px;">
+    <div class="modal-head">
+      <h3 id="modalFileReadyTitle">✅ File đã sẵn sàng tải / lưu</h3>
+      <button class="modal-close" data-close="modalFileReady" type="button">✕</button>
+    </div>
+    <div class="modal-body" style="gap:10px;">
+      <div class="toggle-row">
+        <div class="t-text">
+          <strong id="fileReadyName" style="word-break:break-all;">horizon.pdf</strong>
+          <small id="fileReadyMeta">0 KB · PDF</small>
+        </div>
+      </div>
+      <button id="btnFileReadyShare" class="btn-primary" type="button" style="padding:11px;font-size:13px;">📤 Lưu vào Tệp / Gửi Zalo (iPhone)</button>
+      <button id="btnFileReadyDownload" class="btn-success" type="button" style="padding:10px;">⬇️ Tải thẳng về máy</button>
+      <button id="btnFileReadyPreview" type="button" style="padding:10px;">👁️ Xem trước (Mở tab mới)</button>
+      <small id="fileReadyHint" style="color:#94a3b8;font-size:11px;">
+        Trên iPhone, bấm <strong>Lưu vào Tệp / Gửi Zalo</strong> để lưu thẳng vào app Tệp hoặc gửi Zalo mà không bị thoát khỏi trang bản vẽ.
+      </small>
+    </div>
+    <div class="modal-foot">
+      <button type="button" data-close="modalFileReady">Đóng</button>
+    </div>
+  </div>
+</div>
+
 <!-- Print Sheet Container (hidden on screen, shown only when printing Draw view) -->
 <div id="printSheet" aria-hidden="true">
   <img id="printSheetImg" alt="Bản in mặt bằng">
@@ -602,6 +651,6 @@
 <!-- Toast Notification -->
 <div id="toast" role="status" aria-live="polite"></div>
 
-<script src="./app.js?v=2.0.7"></script>
+<script src="./app.js?v=2.0.10"></script>
 </body>
 </html>

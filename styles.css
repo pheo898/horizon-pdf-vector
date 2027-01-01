@@ -506,6 +506,30 @@ body.dark-cad #pdfHiResCanvas {
 
 .float-action-bar.is-open { display: flex; }
 
+.lasso-seg {
+  display: inline-flex;
+  align-items: center;
+  background: #0b1220;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 2px;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.lasso-seg button {
+  border-radius: 7px;
+  padding: 5px 8px;
+  font-size: 11px;
+  border-color: transparent;
+  background: transparent;
+}
+
+.lasso-seg button.btn-primary {
+  background: var(--accent-dark);
+  border-color: var(--accent);
+}
+
 .sel-meta {
   display: flex;
   flex-direction: column;

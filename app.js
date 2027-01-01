@@ -30,6 +30,11 @@
     }
   ];
 
+  const PDFLIB_CDNS = [
+    "https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js",
+    "https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"
+  ];
+
   const EXTRA_COLORS = ["#06b6d4", "#ec4899", "#84cc16", "#f43f5e", "#a78bfa", "#14b8a6", "#eab308", "#fb7185"];
 
   function createDefaultLayers() {
@@ -85,6 +90,7 @@
       autoFill: true,
       activeLayerId: "purple",
       activePattern: "solid",
+      lassoMode: "freehand", // 'freehand' | 'straight' (supports hybrid mixing in same region)
       nextRegionSeq: 1,
       layers: createDefaultLayers(),
       regions: [], // { id, name, layerId, pattern, points:[{x,y}] }
@@ -112,7 +118,9 @@
   // Runtime transient state
   let pdfDoc = null;
   let pdfPage = null;
+  let pdfArrayBuffer = null;
   let pdfjsReady = false;
+  let pdflibReady = false;
   let baseCanvasScale = 1;
   let hiResTimer = null;
   let pdfTextCache = [];
@@ -126,6 +134,7 @@
   let selectedId = null; // region id or pin id
   let selectedType = null; // 'region' | 'pin'
   let draftPoints = [];
+  let draftStrokeMarks = []; // start indices in draftPoints for per-point / per-freehand-stroke undo
   let hoverWorld = null;
   let rectStartWorld = null;
   let activePointers = new Map();
@@ -138,6 +147,7 @@
   let cloudPushTimer = null;
   let cloudPollTimer = null;
   let cloudBusy = false;
+  let pendingExport = null;
 
   // DOM helpers
   const $ = (id) => document.getElementById(id);
@@ -211,6 +221,7 @@
     fresh.showLegend = !!state.showLegend;
     fresh.autoFill = state.autoFill !== undefined ? !!state.autoFill : true;
     fresh.activePattern = state.activePattern || "solid";
+    fresh.lassoMode = (state.lassoMode === "straight") ? "straight" : "freehand";
     fresh.spen = Object.assign(createInitialState().spen, state.spen || {});
     return fresh;
   }
@@ -381,11 +392,26 @@
     $("btnRedo").disabled = (redoStack.length === 0);
   }
 
+  function clearDraft() {
+    draftPoints = [];
+    draftStrokeMarks = [];
+    rectStartWorld = null;
+  }
+
   function doUndo() {
     if (draftPoints.length > 0) {
-      draftPoints.pop();
-      if (draftPoints.length === 0) rectStartWorld = null;
+      if (draftStrokeMarks.length > 0) {
+        const cutIdx = draftStrokeMarks.pop();
+        draftPoints.length = Math.max(0, Math.min(draftPoints.length - 1, cutIdx));
+      } else {
+        draftPoints.pop();
+      }
+      if (draftPoints.length === 0) {
+        rectStartWorld = null;
+        draftStrokeMarks = [];
+      }
       updatePolyBar();
+      updateLassoBar();
       renderUiSvg();
       updateUndoRedoBtns();
       return;
@@ -502,37 +528,57 @@
     return { x: a.x + t * abx, y: a.y + t * aby };
   }
 
-  function applySnapAndOrtho(wpt, prevPt, forceOrtho) {
+  function applySnapAndOrtho(wpt, prevPt, forceOrtho, opts) {
+    const o = opts || {};
     let x = wpt.x, y = wpt.y;
     let snapped = false;
+    let snappedToStart = false;
 
     if (snapEnabled) {
       const tolWorld = 12 / state.view.zoom;
       let bestDist = tolWorld;
       let bestPt = null;
-      for (const reg of state.regions) {
-        for (const v of reg.points) {
-          const d = Math.hypot(v.x - x, v.y - y);
-          if (d < bestDist) { bestDist = d; bestPt = { x: v.x, y: v.y }; }
+
+      // Priority snap to starting vertex of current draft when closing polygon / hybrid lasso
+      if (o.allowStartSnap !== false && draftPoints.length >= 3 && (currentTool === "polygon" || currentTool === "lasso")) {
+        const d0 = Math.hypot(draftPoints[0].x - x, draftPoints[0].y - y);
+        if (d0 < (18 / state.view.zoom)) {
+          x = draftPoints[0].x;
+          y = draftPoints[0].y;
+          snapped = true;
+          snappedToStart = true;
         }
       }
-      if (bestPt) {
-        x = bestPt.x; y = bestPt.y; snapped = true;
-      } else {
-        let edgeDist = tolWorld * 0.7;
+
+      if (!snapped) {
         for (const reg of state.regions) {
-          const pts = reg.points;
-          for (let i = 0; i < pts.length; i++) {
-            const np = nearestPointOnSegment({ x, y }, pts[i], pts[(i + 1) % pts.length]);
-            const d = Math.hypot(np.x - x, np.y - y);
-            if (d < edgeDist) { edgeDist = d; bestPt = np; }
+          const lay = getLayer(reg.layerId);
+          if (!lay || !lay.visible) continue;
+          for (const v of reg.points) {
+            const d = Math.hypot(v.x - x, v.y - y);
+            if (d < bestDist) { bestDist = d; bestPt = { x: v.x, y: v.y }; }
           }
         }
-        if (bestPt) { x = bestPt.x; y = bestPt.y; snapped = true; }
+        if (bestPt) {
+          x = bestPt.x; y = bestPt.y; snapped = true;
+        } else {
+          let edgeDist = tolWorld * 0.7;
+          for (const reg of state.regions) {
+            const lay = getLayer(reg.layerId);
+            if (!lay || !lay.visible) continue;
+            const pts = reg.points;
+            for (let i = 0; i < pts.length; i++) {
+              const np = nearestPointOnSegment({ x, y }, pts[i], pts[(i + 1) % pts.length]);
+              const d = Math.hypot(np.x - x, np.y - y);
+              if (d < edgeDist) { edgeDist = d; bestPt = np; }
+            }
+          }
+          if (bestPt) { x = bestPt.x; y = bestPt.y; snapped = true; }
+        }
       }
     }
 
-    if ((orthoLock || forceOrtho) && prevPt) {
+    if ((orthoLock || forceOrtho) && prevPt && !snappedToStart) {
       const dx = Math.abs(x - prevPt.x);
       const dy = Math.abs(y - prevPt.y);
       if (dx >= dy) y = prevPt.y;
@@ -542,7 +588,8 @@
     return {
       x: Math.max(0, Math.min(state.worldW, x)),
       y: Math.max(0, Math.min(state.worldH, y)),
-      snapped
+      snapped,
+      snappedToStart
     };
   }
 
@@ -600,6 +647,32 @@
       } catch (_) { /* try fallback CDN */ }
     }
     return false;
+  }
+
+  async function ensurePdfLib() {
+    if (pdflibReady && window.PDFLib && window.PDFLib.PDFDocument) return true;
+    for (const src of PDFLIB_CDNS) {
+      try {
+        await loadScript(src);
+        if (window.PDFLib && window.PDFLib.PDFDocument) {
+          pdflibReady = true;
+          return true;
+        }
+      } catch (_) { /* try fallback CDN */ }
+    }
+    return false;
+  }
+
+  async function getActivePdfArrayBuffer() {
+    if (pdfArrayBuffer && pdfArrayBuffer.byteLength > 0) return pdfArrayBuffer;
+    if (state && state.pdfKey && state.pdfKey !== SCRATCH_PDF_KEY) {
+      const rec = await loadPdfBlob(state.pdfKey);
+      if (rec && rec.data && rec.data.byteLength > 0) {
+        pdfArrayBuffer = rec.data.slice(0);
+        return pdfArrayBuffer;
+      }
+    }
+    return null;
   }
 
   function drawFallbackCadGrid() {
@@ -870,6 +943,7 @@
 
     pdfDoc = nextDoc;
     pdfPage = nextPage;
+    pdfArrayBuffer = arrayBuf.slice(0);
     const displayName = fileName || "document.pdf";
 
     // 3) Reset transient drawing & search states
@@ -877,8 +951,7 @@
     redoStack = [];
     selectedId = null;
     selectedType = null;
-    draftPoints = [];
-    rectStartWorld = null;
+    clearDraft();
     hoverWorld = null;
     searchHits = [];
     searchIndex = -1;
@@ -1183,7 +1256,8 @@
         const dStr = ptsS.map((p, i) => (i === 0 ? "M" : "L") + p.x.toFixed(1) + "," + p.y.toFixed(1)).join(" ");
         html += '<path d="' + dStr + '" fill="' + (currentTool === "measure" ? "none" : strokeCol) +
           '" fill-opacity="0.18" stroke="' + strokeCol + '" stroke-width="2.4" stroke-linejoin="round"/>';
-        if (hoverWorld && (currentTool === "polygon" || currentTool === "measure")) {
+        const isStraightDraft = (currentTool === "polygon" || currentTool === "measure" || (currentTool === "lasso" && state.lassoMode === "straight"));
+        if (hoverWorld && isStraightDraft && !(gestureState && gestureState.mode === "lasso_free")) {
           const last = ptsS[ptsS.length - 1];
           const cur = worldToScreen(hoverWorld.x, hoverWorld.y);
           html += '<line x1="' + last.x.toFixed(1) + '" y1="' + last.y.toFixed(1) +
@@ -1192,7 +1266,23 @@
         }
       }
 
-      if (currentTool !== "lasso" && currentTool !== "ink") {
+      if (currentTool === "lasso") {
+        const lastIdx = ptsS.length - 1;
+        const nearStart = ptsS.length >= 3 && (
+          (hoverWorld && hoverWorld.snappedToStart) ||
+          (gestureState && gestureState.mode === "lasso_free" && Math.hypot(ptsS[lastIdx].x - ptsS[0].x, ptsS[lastIdx].y - ptsS[0].y) < 34)
+        );
+        ptsS.forEach((p, idx) => {
+          const rawPt = draftPoints[idx];
+          if (idx === 0) {
+            html += '<circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="' + (nearStart ? 12 : 9) +
+              '" fill="#22c55e" fill-opacity="' + (nearStart ? "0.95" : "0.85") + '" stroke="' + (nearStart ? "#ffffff" : strokeCol) + '" stroke-width="2.2"/>';
+          } else if (idx === lastIdx || (rawPt && rawPt.anchor)) {
+            html += '<circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="' + (idx === lastIdx ? 6.5 : 5) +
+              '" fill="#ffffff" stroke="' + strokeCol + '" stroke-width="2"/>';
+          }
+        });
+      } else if (currentTool !== "ink") {
         ptsS.forEach((p, idx) => {
           html += '<circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="' + (idx === 0 ? 9 : 6) +
             '" fill="' + (idx === 0 ? "#22c55e" : "#ffffff") + '" stroke="' + strokeCol + '" stroke-width="2"/>';
@@ -1223,8 +1313,9 @@
   }
 
   function isTouchCrosshairActive() {
+    const isStraightLasso = (currentTool === "lasso" && state.lassoMode === "straight");
     const drawTools = ["polygon", "rect", "measure"];
-    if (!drawTools.includes(currentTool) && !cal2PtMode) return false;
+    if (!drawTools.includes(currentTool) && !isStraightLasso && !cal2PtMode) return false;
     if (state.spen.aimMode === "on") return true;
     if (state.spen.aimMode === "off") return false;
     if (state.spen.preset === "spen") return false;
@@ -1236,7 +1327,7 @@
     const on = isTouchCrosshairActive();
     $("crosshairOverlay").classList.toggle("is-open", on);
     $("loupeWrap").classList.toggle("is-open", on);
-    $("aimActionBar").classList.toggle("is-open", on && draftPoints.length === 0 && !selectedId);
+    $("aimActionBar").classList.toggle("is-open", on && !selectedId);
     if (on) {
       updateHoverFromCenter();
       updateLoupe();
@@ -1313,7 +1404,7 @@
           markDirty(true);
           showToast("Đã hiệu chuẩn: 1pt = " + state.mmPerWorldPx.toFixed(4) + " mm");
         }
-        draftPoints = [];
+        clearDraft();
         cal2PtMode = false;
         setTool("pan");
       } else {
@@ -1324,17 +1415,19 @@
       return;
     }
 
-    if (currentTool === "polygon") {
+    if (currentTool === "polygon" || (currentTool === "lasso" && state.lassoMode === "straight")) {
       if (draftPoints.length >= 3) {
         const firstS = worldToScreen(draftPoints[0].x, draftPoints[0].y);
         const curS = worldToScreen(wpt.x, wpt.y);
-        if (Math.hypot(curS.x - firstS.x, curS.y - firstS.y) < 22) {
+        if (wpt.snappedToStart || Math.hypot(curS.x - firstS.x, curS.y - firstS.y) < 22) {
           finishPolygon();
           return;
         }
       }
-      draftPoints.push({ x: wpt.x, y: wpt.y });
+      draftStrokeMarks.push(draftPoints.length);
+      draftPoints.push({ x: wpt.x, y: wpt.y, anchor: true });
       updatePolyBar();
+      updateLassoBar();
       renderUiSvg();
       updateUndoRedoBtns();
       return;
@@ -1357,8 +1450,7 @@
             { x: p1.x, y: p2.y }
           ]);
         }
-        rectStartWorld = null;
-        draftPoints = [];
+        clearDraft();
         updatePolyBar();
         renderUiSvg();
       }
@@ -1400,10 +1492,10 @@
       return;
     }
     const pts = draftPoints.slice();
-    draftPoints = [];
-    rectStartWorld = null;
+    clearDraft();
     createRegion(pts);
     updatePolyBar();
+    updateLassoBar();
     updateUndoRedoBtns();
   }
 
@@ -1459,6 +1551,12 @@
 
       // Two-finger pinch/pan always works in every tool
       if (activePointers.size === 2) {
+        if (gestureState && gestureState.mode === "lasso_free") {
+          draftPoints.length = gestureState.startIndex;
+          draftStrokeMarks.pop();
+          updateLassoBar();
+          renderUiSvg();
+        }
         const pts = Array.from(activePointers.values());
         const midX = (pts[0].x + pts[1].x) * 0.5;
         const midY = (pts[0].y + pts[1].y) * 0.5;
@@ -1492,10 +1590,38 @@
         return;
       }
 
-      if (currentTool === "lasso" || currentTool === "ink") {
+      if (currentTool === "ink") {
         const pVal = (e.pointerType === "pen" && e.pressure > 0) ? e.pressure : 0.5;
         draftPoints = [{ x: wRaw.x, y: wRaw.y, p: pVal }];
-        gestureState = { mode: currentTool, pointerId: e.pointerId };
+        gestureState = { mode: "ink", pointerId: e.pointerId };
+        renderUiSvg();
+        return;
+      }
+
+      if (currentTool === "lasso" && state.lassoMode === "freehand") {
+        // Tapping the green start vertex closes a hybrid / multi-segment lasso immediately
+        if (draftPoints.length >= 3) {
+          const firstS = worldToScreen(draftPoints[0].x, draftPoints[0].y);
+          if (Math.hypot(spt.x - firstS.x, spt.y - firstS.y) < 22) {
+            finishPolygon();
+            return;
+          }
+        }
+        const pVal = (e.pointerType === "pen" && e.pressure > 0) ? e.pressure : 0.5;
+        const startSnap = applySnapAndOrtho(wRaw, null, false, { allowStartSnap: false });
+        const startIndex = draftPoints.length;
+        draftStrokeMarks.push(startIndex);
+        draftPoints.push({ x: startSnap.x, y: startSnap.y, p: pVal, anchor: true });
+        gestureState = {
+          mode: "lasso_free",
+          pointerId: e.pointerId,
+          startIndex,
+          startedEmpty: startIndex === 0,
+          movedPx: 0,
+          lastScreen: { x: spt.x, y: spt.y }
+        };
+        updateLassoBar();
+        updateUndoRedoBtns();
         renderUiSvg();
         return;
       }
@@ -1657,10 +1783,14 @@
         return;
       }
 
-      if (gestureState && (gestureState.mode === "lasso" || gestureState.mode === "ink")) {
+      if (gestureState && (gestureState.mode === "lasso_free" || gestureState.mode === "ink")) {
         const events = (state.spen.pressureSmooth && e.getCoalescedEvents) ? e.getCoalescedEvents() : [e];
         for (const ev of events) {
           const cs = stageLocalCoords(ev.clientX, ev.clientY);
+          if (gestureState.lastScreen) {
+            gestureState.movedPx += Math.hypot(cs.x - gestureState.lastScreen.x, cs.y - gestureState.lastScreen.y);
+            gestureState.lastScreen = { x: cs.x, y: cs.y };
+          }
           const cw = screenToWorld(cs.x, cs.y);
           const pVal = (ev.pointerType === "pen" && ev.pressure > 0) ? ev.pressure : 0.5;
           draftPoints.push({ x: cw.x, y: cw.y, p: pVal });
@@ -1679,15 +1809,59 @@
     });
 
     const endPointer = (e) => {
+      const isCancel = (e.type === "pointercancel");
       activePointers.delete(e.pointerId);
       stage.classList.remove("tool-panning");
       if (!gestureState) return;
 
-      if (gestureState.mode === "lasso") {
-        const simplified = simplifyPolyline(draftPoints, 4 / state.view.zoom);
-        draftPoints = [];
-        if (simplified.length >= 3) createRegion(simplified);
-        renderUiSvg();
+      if (gestureState.mode === "lasso_free") {
+        if (isCancel) {
+          draftPoints.length = gestureState.startIndex;
+          draftStrokeMarks.pop();
+          updateLassoBar();
+          updateUndoRedoBtns();
+          renderUiSvg();
+        } else {
+          const rawSeg = draftPoints.slice(gestureState.startIndex);
+          if (gestureState.movedPx < 6) {
+            if (gestureState.startedEmpty) {
+              // Ignore accidental micro-tap on empty canvas
+              draftPoints.length = gestureState.startIndex;
+              draftStrokeMarks.pop();
+            }
+            updateLassoBar();
+            updateUndoRedoBtns();
+            renderUiSvg();
+          } else {
+            const simplified = simplifyPolyline(rawSeg, 3.5 / state.view.zoom);
+            if (simplified.length > 0) {
+              simplified[0].anchor = true;
+              const lastRaw = simplified[simplified.length - 1];
+              const endSnap = applySnapAndOrtho(lastRaw, null, false, { allowStartSnap: true });
+              simplified[simplified.length - 1] = { x: endSnap.x, y: endSnap.y, p: lastRaw.p || 0.5, anchor: true };
+            }
+            draftPoints.length = gestureState.startIndex;
+            for (const sp of simplified) draftPoints.push(sp);
+
+            // Auto-close when end returns close to green start vertex; otherwise stay open for hybrid mixing!
+            const endPt = draftPoints[draftPoints.length - 1];
+            const firstS = draftPoints.length > 0 ? worldToScreen(draftPoints[0].x, draftPoints[0].y) : null;
+            const endS = endPt ? worldToScreen(endPt.x, endPt.y) : null;
+            const closeDist = (firstS && endS) ? Math.hypot(endS.x - firstS.x, endS.y - firstS.y) : Infinity;
+
+            if (draftPoints.length >= 3 && closeDist < 34) {
+              if (closeDist < 12 && draftPoints.length > 3) draftPoints.pop();
+              finishPolygon();
+            } else {
+              updateLassoBar();
+              updateUndoRedoBtns();
+              renderUiSvg();
+              if (gestureState.startedEmpty) {
+                showToast("Đã vẽ nét tự do — nối tiếp, đổi Nét thẳng hoặc bấm ✓ Khép & Tô", 3000);
+              }
+            }
+          }
+        }
       } else if (gestureState.mode === "ink") {
         const simplified = simplifyPolyline(draftPoints, 1.8 / state.view.zoom);
         draftPoints = [];
@@ -1725,7 +1899,7 @@
 
     // Double-click finishes polygon or deletes vertex in edit mode
     stage.addEventListener("dblclick", (e) => {
-      if (currentTool === "polygon" && draftPoints.length >= 3) {
+      if ((currentTool === "polygon" || (currentTool === "lasso" && state.lassoMode === "straight")) && draftPoints.length >= 3) {
         finishPolygon();
       } else if (currentTool === "edit" && selectedType === "region" && selectedId) {
         const reg = state.regions.find((r) => r.id === selectedId);
@@ -1749,10 +1923,69 @@
   // =========================================================================
   // 7. UI CONTROLS, TOOLBARS & MODALS
   // =========================================================================
+  function syncSnapOrthoButtons() {
+    ["btnToggleOrtho", "btnPolyOrtho", "btnLassoOrtho"].forEach((id) => {
+      const b = $(id);
+      if (b) b.classList.toggle("btn-primary", orthoLock);
+    });
+    ["btnToggleSnap", "btnLassoSnap"].forEach((id) => {
+      const b = $(id);
+      if (b) b.classList.toggle("btn-primary", snapEnabled);
+    });
+  }
+
+  function setLassoMode(mode, opts) {
+    const o = opts || {};
+    const next = (mode === "straight") ? "straight" : "freehand";
+    const changed = state.lassoMode !== next;
+    state.lassoMode = next;
+    updateLassoBar();
+    updateCrosshairUi();
+    renderUiSvg();
+    if (changed && !o.silent) {
+      markDirty(true);
+      if (draftPoints.length > 0) {
+        showToast(next === "straight"
+          ? ("Chuyển sang Nét thẳng (giữ " + draftPoints.length + " điểm đang vẽ)")
+          : ("Chuyển sang Tự do — kéo để nối tiếp nét cong (" + draftPoints.length + " điểm)"), 2600);
+      }
+    }
+  }
+
+  function updateLassoBar() {
+    const bar = $("lassoModeBar");
+    if (!bar) return;
+    const isLasso = (currentTool === "lasso");
+    bar.classList.toggle("is-open", isLasso);
+    if (!isLasso) return;
+
+    const isStraight = (state.lassoMode === "straight");
+    $("btnLassoFree").classList.toggle("btn-primary", !isStraight);
+    $("btnLassoStraight").classList.toggle("btn-primary", isStraight);
+
+    const crosshairOn = isTouchCrosshairActive();
+    // Avoid duplicating Snap/90° buttons when #aimActionBar is stacked directly below on mobile touch
+    $("btnLassoSnap").style.display = crosshairOn ? "none" : "inline-flex";
+    $("btnLassoOrtho").style.display = (!crosshairOn && isStraight) ? "inline-flex" : "none";
+
+    const hasDraft = draftPoints.length > 0;
+    const infoEl = $("lassoInfoText");
+    infoEl.style.display = hasDraft ? "inline" : "none";
+    if (hasDraft) {
+      const segs = draftStrokeMarks.length || draftPoints.length;
+      infoEl.textContent = draftPoints.length + " điểm" + (segs !== draftPoints.length ? (" · " + segs + " nét") : "");
+    }
+    $("btnLassoFinish").style.display = (draftPoints.length >= 3) ? "inline-flex" : "none";
+    $("btnLassoBack").style.display = hasDraft ? "inline-flex" : "none";
+    $("btnLassoCancel").style.display = hasDraft ? "inline-flex" : "none";
+
+    bar.style.bottom = crosshairOn ? "84px" : "36px";
+    syncSnapOrthoButtons();
+  }
+
   function setTool(tool) {
     currentTool = tool;
-    draftPoints = [];
-    rectStartWorld = null;
+    clearDraft();
     if (tool !== "edit") { selectedId = null; selectedType = null; }
     document.querySelectorAll(".tool-btn").forEach((b) => {
       b.classList.toggle("is-active", b.dataset.tool === tool);
@@ -1764,6 +1997,7 @@
     if (tool === "edit") stage.classList.add("tool-edit");
     updateSelectionBar();
     updatePolyBar();
+    updateLassoBar();
     updateCrosshairUi();
     updateUndoRedoBtns();
     renderUiSvg();
@@ -1778,7 +2012,6 @@
         ? "Chờ góc 2"
         : (draftPoints.length + " điểm");
       $("btnPolyFinish").style.display = currentTool === "polygon" ? "inline-flex" : "none";
-      $("btnPolyOrtho").classList.toggle("btn-primary", orthoLock);
     }
     if (isTouchCrosshairActive()) {
       $("aimActionBar").classList.toggle("is-open", true);
@@ -1786,6 +2019,7 @@
     } else {
       bar.style.bottom = "36px";
     }
+    syncSnapOrthoButtons();
   }
 
   function updateSelectionBar() {
@@ -2186,6 +2420,7 @@
     if (pdfKey === SCRATCH_PDF_KEY) {
       pdfDoc = null;
       pdfPage = null;
+      pdfArrayBuffer = null;
       pdfTextCache = [];
       historyStack = [];
       redoStack = [];
@@ -2214,6 +2449,7 @@
       } else {
         pdfDoc = null;
         pdfPage = null;
+        pdfArrayBuffer = null;
         pdfTextCache = [];
         historyStack = [];
         redoStack = [];
@@ -2252,7 +2488,7 @@
       redoStack = [];
       selectedId = null;
       selectedType = null;
-      draftPoints = [];
+      clearDraft();
       if (!pdfPage) drawFallbackCadGrid();
       renderAll();
       safeLsSet(LS_STATE_KEY, JSON.stringify(state));
@@ -2337,6 +2573,7 @@
     if (!out.layers.some((l) => l.id === out.activeLayerId)) {
       out.activeLayerId = out.layers[0].id;
     }
+    out.lassoMode = (obj.lassoMode === "straight") ? "straight" : "freehand";
     out.spen = Object.assign(createInitialState().spen, obj.spen || {});
     if (!(typeof out.worldW === "number" && isFinite(out.worldW) && out.worldW > 0)) out.worldW = DEFAULT_WORLD_W;
     if (!(typeof out.worldH === "number" && isFinite(out.worldH) && out.worldH > 0)) out.worldH = DEFAULT_WORLD_H;
@@ -2380,7 +2617,7 @@
       state.pdfKey = prevKey;
       state.pdfName = prevName;
     }
-    selectedId = null; selectedType = null; draftPoints = []; rectStartWorld = null;
+    selectedId = null; selectedType = null; clearDraft();
     updateDarkBtn();
     if (!pdfPage) {
       const hadBanner = $("emptyBanner").classList.contains("is-open");
@@ -2540,14 +2777,209 @@
     }
   }
 
-  function downloadCanvasPng(canvas, filename) {
+  async function renderLayerHighResToCanvas(canvas, layerOrNull, pdfOpacityPct, includeLegend, desiredW) {
+    const rawCrop = getExportCropBox();
+    const cx = Math.max(0, Math.min(state.worldW - 10, rawCrop.x || 0));
+    const cy = Math.max(0, Math.min(state.worldH - 10, rawCrop.y || 0));
+    const cw = Math.max(10, Math.min(state.worldW - cx, rawCrop.w || state.worldW));
+    const ch = Math.max(10, Math.min(state.worldH - cy, rawCrop.h || state.worldH));
+    const crop = { x: cx, y: cy, w: cw, h: ch };
+    const targetW = computeSafeTargetW(desiredW || 2800, crop.h / Math.max(1, crop.w));
+    const scale = targetW / crop.w;
+    const mapH = Math.max(120, Math.round(crop.h * scale));
+    const legendH = (includeLegend && layerOrNull) ? Math.max(54, Math.round(targetW * 0.085)) : 0;
+    canvas.width = targetW;
+    canvas.height = mapH + legendH;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    if (pdfOpacityPct > 0) {
+      let drewVector = false;
+      if (pdfPage) {
+        try {
+          const pdfOff = document.createElement("canvas");
+          pdfOff.width = targetW;
+          pdfOff.height = mapH;
+          const pctx = pdfOff.getContext("2d", { alpha: false });
+          pctx.fillStyle = "#ffffff";
+          pctx.fillRect(0, 0, targetW, mapH);
+          const vp = pdfPage.getViewport({ scale: 1.0 });
+          await pdfPage.render({
+            canvasContext: pctx,
+            viewport: vp,
+            transform: [scale, 0, 0, scale, -crop.x * scale, -crop.y * scale]
+          }).promise;
+          ctx.save();
+          ctx.globalAlpha = pdfOpacityPct / 100;
+          ctx.drawImage(pdfOff, 0, 0);
+          ctx.restore();
+          drewVector = true;
+        } catch (_) {}
+      }
+      if (!drewVector) {
+        const baseCv = $("pdfBaseCanvas");
+        if (baseCv && baseCv.width > 1 && baseCv.height > 1) {
+          ctx.save();
+          ctx.globalAlpha = pdfOpacityPct / 100;
+          const sx = Math.max(0, Math.min(baseCv.width - 1, crop.x * baseCanvasScale));
+          const sy = Math.max(0, Math.min(baseCv.height - 1, crop.y * baseCanvasScale));
+          const sw = Math.max(1, Math.min(baseCv.width - sx, crop.w * baseCanvasScale));
+          const sh = Math.max(1, Math.min(baseCv.height - sy, crop.h * baseCanvasScale));
+          ctx.drawImage(baseCv, sx, sy, sw, sh, 0, 0, targetW, mapH);
+          ctx.restore();
+        }
+      }
+    }
+
+    if (layerOrNull) {
+      const l = layerOrNull;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, targetW, mapH);
+      ctx.clip();
+      ctx.translate(-crop.x * scale, -crop.y * scale);
+      ctx.scale(scale, scale);
+
+      for (const reg of state.regions) {
+        if (reg.layerId !== l.id || reg.points.length < 3) continue;
+        ctx.beginPath();
+        reg.points.forEach((pt, i) => (i === 0 ? ctx.moveTo(pt.x, pt.y) : ctx.lineTo(pt.x, pt.y)));
+        ctx.closePath();
+        const pat = reg.pattern || l.pattern || "solid";
+        if (pat !== "none") {
+          ctx.save();
+          ctx.globalCompositeOperation = "multiply";
+          ctx.globalAlpha = pat === "solid" ? l.opacity : 1;
+          ctx.fillStyle = drawHatchOnCanvas(ctx, l.color, pat, l.opacity, scale);
+          ctx.fill();
+          ctx.restore();
+        }
+        ctx.strokeStyle = l.color;
+        ctx.lineWidth = 2.5 / scale;
+        ctx.stroke();
+      }
+
+      for (const ink of state.inks) {
+        if (ink.layerId !== l.id || ink.points.length < 2) continue;
+        ctx.beginPath();
+        ink.points.forEach((pt, i) => (i === 0 ? ctx.moveTo(pt.x, pt.y) : ctx.lineTo(pt.x, pt.y)));
+        ctx.strokeStyle = ink.color || l.color;
+        ctx.lineWidth = (ink.width || 6);
+        ctx.lineCap = "round"; ctx.lineJoin = "round";
+        ctx.stroke();
+      }
+
+      for (const pin of state.pins) {
+        if (pin.layerId !== l.id) continue;
+        ctx.fillStyle = l.color;
+        ctx.beginPath(); ctx.arc(pin.x, pin.y, 6 / scale, 0, Math.PI * 2); ctx.fill();
+        ctx.font = "bold " + Math.round(13 / scale) + "px sans-serif";
+        ctx.fillStyle = "#0f172a";
+        ctx.fillText(pin.text, pin.x + 10 / scale, pin.y - 6 / scale);
+      }
+      ctx.restore();
+
+      if (legendH > 0) {
+        const st = layerStats(l.id);
+        const n = l.note || {};
+        ctx.fillStyle = "#0f172a";
+        ctx.fillRect(0, mapH, targetW, legendH);
+        ctx.fillStyle = l.color;
+        ctx.fillRect(0, mapH, 10, legendH);
+        ctx.fillStyle = "#ffffff";
+        const f1 = Math.max(13, Math.round(legendH * 0.3));
+        const f2 = Math.max(11, Math.round(legendH * 0.24));
+        ctx.font = "bold " + f1 + "px sans-serif";
+        ctx.fillText(l.name.toUpperCase() + " — " + st.totalM2.toFixed(2) + " m² (" + st.count + " vùng)" +
+          (n.itemName ? " · " + n.itemName : ""), 22, mapH + f1 + 8);
+        ctx.fillStyle = "#cbd5e1";
+        ctx.font = f2 + "px sans-serif";
+        ctx.fillText(
+          "Tổ đội: " + (n.team || "—") +
+          " | Cao độ: " + (n.elevation || "—") +
+          " | " + (n.status || "Chưa làm") + " (" + (n.progress || 0) + "%)" +
+          (n.detail ? " | " + n.detail : ""),
+          22, mapH + f1 + f2 + 16
+        );
+      }
+    }
+  }
+
+  function isIosDevice() {
     try {
-      const a = document.createElement("a");
-      a.download = filename;
-      a.href = canvas.toDataURL("image/png");
-      a.click();
+      const ua = navigator.userAgent || "";
+      return /iPad|iPhone|iPod/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    } catch (_) { return false; }
+  }
+
+  function formatBytesLabel(byteLen) {
+    const n = Number(byteLen) || 0;
+    if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(2) + " MB";
+    return Math.max(1, Math.round(n / 1024)) + " KB";
+  }
+
+  function clearPendingExportUrls() {
+    if (!pendingExport) return;
+    const oldView = pendingExport.viewUrl;
+    const oldDl = pendingExport.downloadUrl;
+    setTimeout(() => {
+      try { if (oldView) URL.revokeObjectURL(oldView); } catch (_) {}
+      try { if (oldDl) URL.revokeObjectURL(oldDl); } catch (_) {}
+    }, 30000);
+    pendingExport = null;
+  }
+
+  function triggerAnchorDownload(url, filename) {
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      try { document.body.removeChild(a); } catch (_) {}
+    }, 100);
+  }
+
+  function openFileReadyModal(bytes, mime, filename) {
+    clearPendingExportUrls();
+    const viewBlob = new Blob([bytes], { type: mime });
+    // application/octet-stream tells iOS Safari to show a Download prompt instead of hijacking the tab
+    const dlBlob = new Blob([bytes], { type: "application/octet-stream" });
+    const viewUrl = URL.createObjectURL(viewBlob);
+    const downloadUrl = URL.createObjectURL(dlBlob);
+    pendingExport = { bytes, mime, filename, viewUrl, downloadUrl };
+
+    if ($("fileReadyName")) $("fileReadyName").textContent = filename;
+    const kind = mime === "application/pdf" ? "PDF" : (mime === "image/png" ? "PNG" : "File");
+    if ($("fileReadyMeta")) $("fileReadyMeta").textContent = formatBytesLabel(bytes.byteLength || bytes.length) + " · " + kind;
+
+    const canNativeShare = typeof navigator.share === "function";
+    if ($("btnFileReadyShare")) {
+      $("btnFileReadyShare").style.display = canNativeShare ? "" : "none";
+    }
+    openModal("modalFileReady");
+  }
+
+  function downloadCanvasPng(canvas, filename, opts) {
+    const o = opts || {};
+    try {
+      const dataUrl = canvas.toDataURL("image/png");
+      if (isIosDevice() && !o.skipIosModal) {
+        const bytes = dataUrlToUint8Array(dataUrl);
+        openFileReadyModal(bytes, "image/png", filename);
+        return "ios_modal";
+      }
+      const bytes = dataUrlToUint8Array(dataUrl);
+      const blob = new Blob([bytes], { type: "image/png" });
+      const url = URL.createObjectURL(blob);
+      triggerAnchorDownload(url, filename);
+      setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 60000);
+      return true;
     } catch (_) {
       showToast("Trình duyệt chặn tải PNG trực tiếp — hãy dùng Chrome/Safari");
+      return false;
     }
   }
 
@@ -2656,13 +3088,14 @@
 
   function downloadPdfBytes(pdfBytes, filename) {
     try {
+      if (isIosDevice()) {
+        openFileReadyModal(pdfBytes, "application/pdf", filename);
+        return "ios_modal";
+      }
       const blob = new Blob([pdfBytes], { type: "application/pdf" });
       const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = filename;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      triggerAnchorDownload(url, filename);
+      setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 60000);
       return true;
     } catch (_) {
       showToast("Trình duyệt chặn tải PDF trực tiếp — hãy dùng nút In trực tiếp -> Lưu thành PDF", 4200);
@@ -2691,6 +3124,7 @@
 
   function getDrawExportOptions() {
     return {
+      quality: $("drawExpQuality") ? $("drawExpQuality").value : "vector",
       cropMode: $("drawExpCrop") ? $("drawExpCrop").value : "full",
       paper: $("drawExpPaper") ? $("drawExpPaper").value : "auto",
       pdfOpacityPct: $("drawExpPdfOpacity") ? parseInt($("drawExpPdfOpacity").value, 10) : 100,
@@ -2999,14 +3433,635 @@
     });
   }
 
+  function computeSafeTargetW(desiredW, aspectHOverW) {
+    const ratio = Math.max(0.25, Math.min(4, aspectHOverW || 0.707));
+    const maxPixels = isIosDevice() ? 13500000 : 26000000;
+    const maxDim = isIosDevice() ? 3800 : 4800;
+    const byPixels = Math.floor(Math.sqrt(maxPixels / ratio));
+    return Math.max(800, Math.min(desiredW || 3600, maxDim, byPixels));
+  }
+
+  function hexToRgb01(hex) {
+    const m = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(String(hex || "#38bdf8").trim());
+    if (!m) return { r: 0.22, g: 0.74, b: 0.97 };
+    return {
+      r: parseInt(m[1], 16) / 255,
+      g: parseInt(m[2], 16) / 255,
+      b: parseInt(m[3], 16) / 255
+    };
+  }
+
+  function mulMat2D(m1, m2) {
+    return [
+      m1[0] * m2[0] + m1[2] * m2[1],
+      m1[1] * m2[0] + m1[3] * m2[1],
+      m1[0] * m2[2] + m1[2] * m2[3],
+      m1[1] * m2[2] + m1[3] * m2[3],
+      m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+      m1[1] * m2[4] + m1[3] * m2[5] + m1[5]
+    ];
+  }
+
+  function registerPageResource(outDoc, page, dictName, resName, ref) {
+    const PL = window.PDFLib;
+    const key = PL.PDFName.of(resName);
+    if (dictName === "ExtGState" && typeof page.node.setExtGState === "function") {
+      page.node.setExtGState(key, ref);
+      return key;
+    }
+    if (dictName === "XObject" && typeof page.node.setXObject === "function") {
+      page.node.setXObject(key, ref);
+      return key;
+    }
+    const resKey = PL.PDFName.of("Resources");
+    const subKey = PL.PDFName.of(dictName);
+    let res = page.node.lookup(resKey, PL.PDFDict);
+    if (!res) {
+      res = outDoc.context.obj({});
+      page.node.set(resKey, res);
+    }
+    let sub = res.lookup(subKey, PL.PDFDict);
+    if (!sub) {
+      sub = outDoc.context.obj({});
+      res.set(subKey, sub);
+    }
+    sub.set(key, ref);
+    return key;
+  }
+
+  function createGsRegistrar(outDoc, page) {
+    const cache = new Map();
+    let seq = 1;
+    return function getGsName(blendMode, fillOpacity, strokeOpacity) {
+      const bm = blendMode || "Normal";
+      const ca = Math.max(0, Math.min(1, Number(fillOpacity)));
+      const CA = Math.max(0, Math.min(1, Number(strokeOpacity)));
+      const keyStr = bm + "_" + ca.toFixed(3) + "_" + CA.toFixed(3);
+      if (cache.has(keyStr)) return cache.get(keyStr);
+      const PL = window.PDFLib;
+      const gsName = "HGS" + (seq++);
+      const dictObj = { Type: PL.PDFName.of("ExtGState"), ca, CA };
+      if (bm && bm !== "Normal") dictObj.BM = PL.PDFName.of(bm);
+      const ref = outDoc.context.register(outDoc.context.obj(dictObj));
+      const pdfName = registerPageResource(outDoc, page, "ExtGState", gsName, ref);
+      cache.set(keyStr, pdfName);
+      return pdfName;
+    };
+  }
+
+  function renderHeaderStripPngBytes(targetPxW, targetPxH, includedLayers) {
+    const cv = document.createElement("canvas");
+    cv.width = Math.max(320, Math.round(targetPxW));
+    cv.height = Math.max(36, Math.round(targetPxH));
+    const ctx = cv.getContext("2d");
+    ctx.fillStyle = "#0f172a";
+    ctx.fillRect(0, 0, cv.width, cv.height);
+    const totalM2 = includedLayers.reduce((sum, l) => sum + layerStats(l.id).totalM2, 0);
+    const totalRegs = includedLayers.reduce((sum, l) => sum + layerStats(l.id).count, 0);
+    const titleFont = Math.max(12, Math.round(cv.height * 0.42));
+    const subFont = Math.max(10, Math.round(cv.height * 0.34));
+    ctx.fillStyle = "#f8fafc";
+    ctx.font = "bold " + titleFont + "px sans-serif";
+    const docTitle = state.pdfName || "Lưới CAD mẫu";
+    ctx.fillText(docTitle + " — " + totalRegs + " vùng (" + totalM2.toFixed(2) + " m²)", Math.round(cv.height * 0.35), Math.round(cv.height * 0.66));
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = subFont + "px sans-serif";
+    const meta = "Tỉ lệ: 1pt = " + state.mmPerWorldPx.toFixed(2) + " mm  |  " + new Date().toLocaleDateString("vi-VN");
+    const metaW = ctx.measureText(meta).width;
+    if (metaW < cv.width * 0.48) {
+      ctx.fillText(meta, cv.width - metaW - Math.round(cv.height * 0.35), Math.round(cv.height * 0.66));
+    }
+    return dataUrlToUint8Array(cv.toDataURL("image/png"));
+  }
+
+  function renderCompositeLegendStripPngBytes(targetPxW, legendLayers, legendCols, rowPxH) {
+    const legendRows = Math.ceil(legendLayers.length / legendCols);
+    const cv = document.createElement("canvas");
+    cv.width = Math.max(320, Math.round(targetPxW));
+    cv.height = Math.max(40, Math.round(legendRows * rowPxH + rowPxH * 0.7));
+    const ctx = cv.getContext("2d");
+    ctx.fillStyle = "#0f172a";
+    ctx.fillRect(0, 0, cv.width, cv.height);
+    ctx.strokeStyle = "#334155";
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(0, 1); ctx.lineTo(cv.width, 1); ctx.stroke();
+
+    const colW = cv.width / legendCols;
+    const fSize = Math.max(12, Math.round(rowPxH * 0.48));
+    const swSize = Math.max(12, Math.round(rowPxH * 0.48));
+    const padTop = Math.round(rowPxH * 0.35);
+
+    legendLayers.forEach((l, idx) => {
+      const col = idx % legendCols;
+      const row = Math.floor(idx / legendCols);
+      const rx = Math.round(col * colW) + Math.round(rowPxH * 0.55);
+      const ry = padTop + row * rowPxH;
+      const st = layerStats(l.id);
+      const n = l.note || {};
+
+      ctx.fillStyle = l.color;
+      ctx.fillRect(rx, ry + Math.round((rowPxH - swSize) * 0.3), swSize, swSize);
+      ctx.fillStyle = "#f8fafc";
+      ctx.font = "bold " + fSize + "px sans-serif";
+      const head = l.name + " (" + st.count + " vùng · " + st.totalM2.toFixed(1) + " m²)";
+      const subParts = [];
+      if (n.itemName) subParts.push(n.itemName);
+      if (n.team) subParts.push(n.team);
+      if (n.elevation) subParts.push("CĐ: " + n.elevation);
+      if (n.status && n.status !== "Chưa làm") subParts.push(n.status + " " + (n.progress || 0) + "%");
+      else if (n.progress > 0) subParts.push(n.progress + "%");
+      if (n.detail) subParts.push(n.detail);
+      const fullTxt = subParts.length ? (head + " — " + subParts.join(" · ")) : head;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(rx + swSize + 10, ry, colW - swSize - Math.round(rowPxH * 1.1), rowPxH);
+      ctx.clip();
+      ctx.fillText(fullTxt, rx + swSize + 10, ry + Math.round(rowPxH * 0.64));
+      ctx.restore();
+    });
+    return dataUrlToUint8Array(cv.toDataURL("image/png"));
+  }
+
+  function renderSingleLayerLegendStripPngBytes(targetPxW, targetPxH, l) {
+    const cv = document.createElement("canvas");
+    cv.width = Math.max(320, Math.round(targetPxW));
+    cv.height = Math.max(54, Math.round(targetPxH));
+    const ctx = cv.getContext("2d");
+    const st = layerStats(l.id);
+    const n = l.note || {};
+    ctx.fillStyle = "#0f172a";
+    ctx.fillRect(0, 0, cv.width, cv.height);
+    ctx.fillStyle = l.color;
+    ctx.fillRect(0, 0, Math.max(10, Math.round(cv.width * 0.006)), cv.height);
+    ctx.fillStyle = "#ffffff";
+    const f1 = Math.max(14, Math.round(cv.height * 0.3));
+    const f2 = Math.max(12, Math.round(cv.height * 0.24));
+    const padX = Math.max(22, Math.round(cv.width * 0.014));
+    ctx.font = "bold " + f1 + "px sans-serif";
+    ctx.fillText(l.name.toUpperCase() + " — " + st.totalM2.toFixed(2) + " m² (" + st.count + " vùng)" +
+      (n.itemName ? " · " + n.itemName : ""), padX, Math.round(f1 * 1.25));
+    ctx.fillStyle = "#cbd5e1";
+    ctx.font = f2 + "px sans-serif";
+    ctx.fillText(
+      "Tổ đội: " + (n.team || "—") +
+      " | Cao độ: " + (n.elevation || "—") +
+      " | " + (n.status || "Chưa làm") + " (" + (n.progress || 0) + "%)" +
+      (n.detail ? " | " + n.detail : ""),
+      padX, Math.round(f1 * 1.25 + f2 * 1.35)
+    );
+    return dataUrlToUint8Array(cv.toDataURL("image/png"));
+  }
+
+  function renderTextBadgePng(text, borderColor, bgRgba) {
+    const scale = 3;
+    const fontPx = 11 * scale;
+    const padX = 7 * scale;
+    const h = 21 * scale;
+    const cv = document.createElement("canvas");
+    const mctx = cv.getContext("2d");
+    mctx.font = "bold " + fontPx + "px sans-serif";
+    const tw = Math.ceil(mctx.measureText(text).width);
+    cv.width = Math.max(40 * scale, tw + padX * 2);
+    cv.height = h;
+    const ctx = cv.getContext("2d");
+    ctx.fillStyle = bgRgba || "rgba(15,23,42,0.88)";
+    ctx.fillRect(0, 0, cv.width, cv.height);
+    ctx.strokeStyle = borderColor || "#38bdf8";
+    ctx.lineWidth = 1.5 * scale;
+    ctx.strokeRect(scale * 0.75, scale * 0.75, cv.width - scale * 1.5, cv.height - scale * 1.5);
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold " + fontPx + "px sans-serif";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, padX, cv.height * 0.52);
+    return {
+      pngBytes: dataUrlToUint8Array(cv.toDataURL("image/png")),
+      cssW: cv.width / scale,
+      cssH: cv.height / scale
+    };
+  }
+
+  async function drawVectorPageContent(outDoc, page, embPage, vp1, crop, mapRect, includedLayers, opts) {
+    const PL = window.PDFLib;
+    const o = opts || {};
+    const { mapX, mapY, mapDrawW, mapDrawH } = mapRect;
+    const scale = mapDrawW / crop.w;
+    const getGs = createGsRegistrar(outDoc, page);
+    const xobjName = registerPageResource(outDoc, page, "XObject", "HOrigPage", embPage.ref);
+
+    // 1) White paper background under the map area
+    page.pushOperators(
+      PL.pushGraphicsState(),
+      PL.setFillingRgbColor(1, 1, 1),
+      PL.rectangle(mapX, mapY, mapDrawW, mapDrawH),
+      PL.fill(),
+      PL.popGraphicsState()
+    );
+
+    // 2) Draw original 100% vector PDF page clipped to mapRect (supports 0/90/180/270 rot + any CropBox)
+    const pdfOpac = (o.pdfOpacityPct !== undefined) ? (o.pdfOpacityPct / 100) : 1;
+    if (pdfOpac > 0.005) {
+      const vb = vp1.viewBox || [0, 0, state.worldW, state.worldH];
+      const mXobjToPdf = [1, 0, 0, 1, vb[0], vb[1]];
+      const mWorldToOut = [scale, 0, 0, -scale, mapX - crop.x * scale, mapY + mapDrawH + crop.y * scale];
+      const mFinal = mulMat2D(mWorldToOut, mulMat2D(vp1.transform, mXobjToPdf));
+
+      const ops = [
+        PL.pushGraphicsState(),
+        PL.rectangle(mapX, mapY, mapDrawW, mapDrawH),
+        PL.clip(),
+        PL.endPath()
+      ];
+      if (pdfOpac < 0.995) {
+        ops.push(PL.setGraphicsState(getGs("Normal", pdfOpac, pdfOpac)));
+      }
+      ops.push(
+        PL.concatTransformationMatrix(mFinal[0], mFinal[1], mFinal[2], mFinal[3], mFinal[4], mFinal[5]),
+        PL.drawObject(xobjName),
+        PL.popGraphicsState()
+      );
+      page.pushOperators(...ops);
+    }
+
+    if (!includedLayers || includedLayers.length === 0) return;
+
+    const includedMap = new Map(includedLayers.map((l) => [l.id, l]));
+    const worldToOut = (p) => ({
+      x: mapX + (p.x - crop.x) * scale,
+      y: mapY + mapDrawH - (p.y - crop.y) * scale
+    });
+
+    // Clip all vector annotations neatly to mapRect
+    page.pushOperators(
+      PL.pushGraphicsState(),
+      PL.rectangle(mapX, mapY, mapDrawW, mapDrawH),
+      PL.clip(),
+      PL.endPath()
+    );
+
+    const borderW = Math.max(0.65, Math.min(2.2, mapDrawW * 0.0012));
+
+    // 3) Draw Regions as 100% crisp vector polygons + vector hatches with Multiply blend mode
+    for (const reg of state.regions) {
+      const l = includedMap.get(reg.layerId);
+      if (!l || !reg.points || reg.points.length < 3) continue;
+      const pts = reg.points.map(worldToOut);
+      const rgb = hexToRgb01(l.color);
+      const pat = reg.pattern || l.pattern || "solid";
+
+      const pathOps = [PL.moveTo(pts[0].x, pts[0].y)];
+      for (let i = 1; i < pts.length; i++) pathOps.push(PL.lineTo(pts[i].x, pts[i].y));
+      pathOps.push(PL.closePath());
+
+      if (pat === "solid") {
+        page.pushOperators(
+          PL.pushGraphicsState(),
+          PL.setGraphicsState(getGs("Multiply", l.opacity, 1)),
+          PL.setFillingRgbColor(rgb.r, rgb.g, rgb.b),
+          ...pathOps,
+          PL.fill(),
+          PL.popGraphicsState()
+        );
+      } else if (pat !== "none") {
+        // Light multiply tint + clipped vector hatch lines/dots
+        const tintOpac = Math.min(0.22, l.opacity * 0.4);
+        page.pushOperators(
+          PL.pushGraphicsState(),
+          PL.setGraphicsState(getGs("Multiply", tintOpac, 1)),
+          PL.setFillingRgbColor(rgb.r, rgb.g, rgb.b),
+          ...pathOps,
+          PL.fill(),
+          PL.popGraphicsState()
+        );
+
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (const p of pts) {
+          if (p.x < minX) minX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y > maxY) maxY = p.y;
+        }
+        const bw = Math.max(1, maxX - minX);
+        const bh = Math.max(1, maxY - minY);
+        const baseStep = Math.max(4.5, Math.min(11, mapDrawW * 0.0075));
+        const hatchOpac = Math.min(1, l.opacity + 0.45);
+        const hOps = [
+          PL.pushGraphicsState(),
+          ...pathOps,
+          PL.clip(),
+          PL.endPath(),
+          PL.setGraphicsState(getGs("Multiply", hatchOpac, hatchOpac)),
+          PL.setStrokingRgbColor(rgb.r, rgb.g, rgb.b)
+        ];
+
+        if (pat === "dots") {
+          const step = Math.max(baseStep, Math.sqrt((bw * bh) / 900));
+          hOps.push(PL.setLineCap(1), PL.setLineWidth(Math.max(1.2, step * 0.28)));
+          for (let y = minY + step * 0.5; y <= maxY; y += step) {
+            for (let x = minX + step * 0.5; x <= maxX; x += step) {
+              hOps.push(PL.moveTo(x, y), PL.lineTo(x + 0.05, y));
+            }
+          }
+          hOps.push(PL.stroke());
+        } else {
+          const span = bw + bh;
+          const step = Math.max(baseStep, span / 320);
+          hOps.push(PL.setLineWidth(Math.max(0.8, step * 0.22)));
+          if (pat === "hatch45" || pat === "cross") {
+            for (let x = minX - bh; x <= maxX; x += step) {
+              hOps.push(PL.moveTo(x, minY), PL.lineTo(x + bh, maxY));
+            }
+          }
+          if (pat === "hatch135" || pat === "cross") {
+            for (let x = minX - bh; x <= maxX; x += step) {
+              hOps.push(PL.moveTo(x, maxY), PL.lineTo(x + bh, minY));
+            }
+          }
+          hOps.push(PL.stroke());
+        }
+        hOps.push(PL.popGraphicsState());
+        page.pushOperators(...hOps);
+      }
+
+      // Crisp vector border
+      page.pushOperators(
+        PL.pushGraphicsState(),
+        PL.setStrokingRgbColor(rgb.r, rgb.g, rgb.b),
+        PL.setLineWidth(borderW),
+        PL.setLineJoin(1),
+        ...pathOps,
+        PL.stroke(),
+        PL.popGraphicsState()
+      );
+    }
+
+    // 4) Draw Freehand Inks as 100% crisp vector strokes
+    for (const ink of state.inks) {
+      const l = includedMap.get(ink.layerId);
+      if (!l || !ink.points || ink.points.length < 2) continue;
+      const rgb = hexToRgb01(ink.color || l.color);
+      const inkOpac = Math.min(1, l.opacity + 0.45);
+      const pts = ink.points.map(worldToOut);
+      const baseW = Math.max(0.8, (ink.width || 6) * scale);
+
+      if (state.spen.pressureSmooth && ink.points.some((p) => p.p && Math.abs(p.p - 0.5) > 0.05)) {
+        const iOps = [
+          PL.pushGraphicsState(),
+          PL.setGraphicsState(getGs("Normal", inkOpac, inkOpac)),
+          PL.setStrokingRgbColor(rgb.r, rgb.g, rgb.b),
+          PL.setLineCap(1),
+          PL.setLineJoin(1)
+        ];
+        for (let i = 0; i < pts.length - 1; i++) {
+          const pr = ((ink.points[i].p || 0.5) + (ink.points[i + 1].p || 0.5)) * 0.5;
+          iOps.push(
+            PL.setLineWidth(Math.max(0.6, baseW * (0.4 + pr * 1.4))),
+            PL.moveTo(pts[i].x, pts[i].y),
+            PL.lineTo(pts[i + 1].x, pts[i + 1].y),
+            PL.stroke()
+          );
+        }
+        iOps.push(PL.popGraphicsState());
+        page.pushOperators(...iOps);
+      } else {
+        const iOps = [
+          PL.pushGraphicsState(),
+          PL.setGraphicsState(getGs("Normal", inkOpac, inkOpac)),
+          PL.setStrokingRgbColor(rgb.r, rgb.g, rgb.b),
+          PL.setLineCap(1),
+          PL.setLineJoin(1),
+          PL.setLineWidth(baseW),
+          PL.moveTo(pts[0].x, pts[0].y)
+        ];
+        for (let i = 1; i < pts.length; i++) iOps.push(PL.lineTo(pts[i].x, pts[i].y));
+        iOps.push(PL.stroke(), PL.popGraphicsState());
+        page.pushOperators(...iOps);
+      }
+    }
+
+    // 5) Optional Region Labels (crisp 3x HiDPI PNG badges for full Vietnamese support)
+    const uiScale = Math.max(0.65, Math.min(2.6, mapDrawW / 1100));
+    if (o.showLabels) {
+      for (const reg of state.regions) {
+        const l = includedMap.get(reg.layerId);
+        if (!l || !reg.points || reg.points.length < 3) continue;
+        const cWorld = polyCentroid(reg.points);
+        if (cWorld.x < crop.x || cWorld.x > crop.x + crop.w || cWorld.y < crop.y || cWorld.y > crop.y + crop.h) continue;
+        const cOut = worldToOut(cWorld);
+        const area = worldAreaToM2(polyAreaWorld(reg.points));
+        const badge = renderTextBadgePng(reg.name + " · " + area.toFixed(1) + " m²", l.color, "rgba(15,23,42,0.88)");
+        const img = await outDoc.embedPng(badge.pngBytes);
+        const bw = badge.cssW * uiScale;
+        const bh = badge.cssH * uiScale;
+        page.drawImage(img, { x: cOut.x - bw * 0.5, y: cOut.y - bh * 0.5, width: bw, height: bh });
+      }
+    }
+
+    // 6) Text Pins (crisp 3x HiDPI PNG badges + vector dot)
+    for (const pin of state.pins) {
+      const l = includedMap.get(pin.layerId);
+      if (!l) continue;
+      if (pin.x < crop.x || pin.x > crop.x + crop.w || pin.y < crop.y || pin.y > crop.y + crop.h) continue;
+      const pOut = worldToOut(pin);
+      const badge = renderTextBadgePng(String(pin.text || "").slice(0, 40), l.color, "rgba(15,23,42,0.92)");
+      const img = await outDoc.embedPng(badge.pngBytes);
+      const bw = badge.cssW * uiScale;
+      const bh = badge.cssH * uiScale;
+      page.drawImage(img, { x: pOut.x, y: pOut.y, width: bw, height: bh });
+      const rgb = hexToRgb01(l.color);
+      page.pushOperators(
+        PL.pushGraphicsState(),
+        PL.setStrokingRgbColor(rgb.r, rgb.g, rgb.b),
+        PL.setLineCap(1),
+        PL.setLineWidth(Math.max(4, 5 * uiScale)),
+        PL.moveTo(pOut.x, pOut.y),
+        PL.lineTo(pOut.x + 0.05, pOut.y),
+        PL.stroke(),
+        PL.popGraphicsState()
+      );
+    }
+
+    // Pop mapRect clip
+    page.pushOperators(PL.popGraphicsState());
+  }
+
+  async function buildDrawVectorPdfBytes(opts) {
+    const srcBuf = await getActivePdfArrayBuffer();
+    if (!srcBuf || !pdfPage) return null;
+    const okLib = await ensurePdfLib();
+    if (!okLib) return null;
+
+    const PL = window.PDFLib;
+    const rawCrop = getDrawExportCropBox(opts.cropMode || "full");
+    const cx = Math.max(0, Math.min(state.worldW - 10, rawCrop.x || 0));
+    const cy = Math.max(0, Math.min(state.worldH - 10, rawCrop.y || 0));
+    const cw = Math.max(10, Math.min(state.worldW - cx, rawCrop.w || state.worldW));
+    const ch = Math.max(10, Math.min(state.worldH - cy, rawCrop.h || state.worldH));
+    const crop = { x: cx, y: cy, w: cw, h: ch };
+
+    const includedLayers = (opts.layersMode === "all")
+      ? state.layers.slice()
+      : state.layers.filter((l) => l.visible);
+    const legendLayers = includedLayers.filter((l) => {
+      const st = layerStats(l.id);
+      const n = l.note || {};
+      const hasInk = state.inks.some((k) => k.layerId === l.id);
+      const hasPin = state.pins.some((p) => p.layerId === l.id);
+      return st.count > 0 || hasInk || hasPin || !!(n.itemName || n.team || n.detail);
+    });
+
+    const srcDoc = await PL.PDFDocument.load(srcBuf.slice(0), { ignoreEncryption: true });
+    const origPage = srcDoc.getPages()[0];
+    if (!origPage) return null;
+
+    const outDoc = await PL.PDFDocument.create();
+    const vp1 = pdfPage.getViewport({ scale: 1.0 });
+    const vb = vp1.viewBox || [0, 0, state.worldW, state.worldH];
+    const embPage = await outDoc.embedPage(origPage, {
+      left: vb[0],
+      bottom: vb[1],
+      right: vb[2],
+      top: vb[3]
+    });
+
+    // Compute exact page geometry (keep full original CAD size in 'auto' mode for 1:1 native sharpness)
+    const paper = opts.paper || "auto";
+    let pageW, pageH, mapX, mapY, mapDrawW, mapDrawH, headerH = 0, legendH = 0;
+    const legendCols = 2;
+    const legendRows = legendLayers.length > 0 ? Math.ceil(legendLayers.length / legendCols) : 0;
+
+    if (paper === "auto") {
+      // Preserve native CAD scale (clamped within PDF 1.4 14400pt spec limit)
+      const capScale = Math.min(1, 13000 / Math.max(crop.w, crop.h));
+      const minScale = Math.max(capScale, Math.min(1, 841.89 / Math.max(crop.w, crop.h)));
+      mapDrawW = crop.w * minScale;
+      mapDrawH = crop.h * minScale;
+      headerH = opts.includeLegend ? Math.max(28, Math.round(mapDrawW * 0.032)) : 0;
+      const rowH = Math.max(18, Math.round(mapDrawW * 0.022));
+      legendH = (opts.includeLegend && legendRows > 0) ? Math.round(legendRows * rowH + rowH * 0.7) : 0;
+      pageW = mapDrawW;
+      pageH = headerH + mapDrawH + legendH;
+      mapX = 0;
+      mapY = legendH;
+    } else {
+      const pg = getPdfPageSizePt(paper, crop.w, crop.h);
+      pageW = pg.w;
+      pageH = pg.h;
+      const m = pg.margin || 16;
+      headerH = opts.includeLegend ? Math.max(24, Math.round(pageW * 0.032)) : 0;
+      const rowH = Math.max(14, Math.round(pageW * 0.02));
+      legendH = (opts.includeLegend && legendRows > 0) ? Math.min(pageH * 0.24, Math.round(legendRows * rowH + rowH * 0.7)) : 0;
+      const availW = Math.max(40, pageW - m * 2);
+      const availH = Math.max(40, pageH - headerH - legendH - m * 2);
+      const fitS = Math.min(availW / crop.w, availH / crop.h);
+      mapDrawW = crop.w * fitS;
+      mapDrawH = crop.h * fitS;
+      mapX = (pageW - mapDrawW) * 0.5;
+      mapY = legendH + m + (availH - mapDrawH) * 0.5;
+    }
+
+    const page = outDoc.addPage([pageW, pageH]);
+    await drawVectorPageContent(outDoc, page, embPage, vp1, crop, { mapX, mapY, mapDrawW, mapDrawH }, includedLayers, opts);
+
+    // Crisp HiDPI PNG strips ONLY for Vietnamese header & legend (0 impact on CAD vector sharpness)
+    const stripPxW = Math.min(3000, Math.max(1400, Math.round(pageW * 2.5)));
+    if (headerH > 0) {
+      const hBytes = renderHeaderStripPngBytes(stripPxW, Math.round(headerH * stripPxW / pageW), includedLayers);
+      const hImg = await outDoc.embedPng(hBytes);
+      page.drawImage(hImg, { x: 0, y: pageH - headerH, width: pageW, height: headerH });
+    }
+    if (legendH > 0) {
+      const rowPxH = Math.round((legendH * stripPxW / pageW) / (legendRows + 0.7));
+      const lBytes = renderCompositeLegendStripPngBytes(stripPxW, legendLayers, legendCols, Math.max(24, rowPxH));
+      const lImg = await outDoc.embedPng(lBytes);
+      page.drawImage(lImg, { x: 0, y: 0, width: pageW, height: legendH });
+    }
+
+    return await outDoc.save();
+  }
+
+  async function buildSplitVectorPdfBytes(opac, incLeg) {
+    const srcBuf = await getActivePdfArrayBuffer();
+    if (!srcBuf || !pdfPage) return null;
+    const okLib = await ensurePdfLib();
+    if (!okLib) return null;
+
+    const PL = window.PDFLib;
+    const rawCrop = getExportCropBox();
+    const cx = Math.max(0, Math.min(state.worldW - 10, rawCrop.x || 0));
+    const cy = Math.max(0, Math.min(state.worldH - 10, rawCrop.y || 0));
+    const cw = Math.max(10, Math.min(state.worldW - cx, rawCrop.w || state.worldW));
+    const ch = Math.max(10, Math.min(state.worldH - cy, rawCrop.h || state.worldH));
+    const crop = { x: cx, y: cy, w: cw, h: ch };
+
+    const srcDoc = await PL.PDFDocument.load(srcBuf.slice(0), { ignoreEncryption: true });
+    const origPage = srcDoc.getPages()[0];
+    if (!origPage) return null;
+
+    const outDoc = await PL.PDFDocument.create();
+    const vp1 = pdfPage.getViewport({ scale: 1.0 });
+    const vb = vp1.viewBox || [0, 0, state.worldW, state.worldH];
+    // Embed original CAD page ONCE and reuse across all separated pages!
+    const embPage = await outDoc.embedPage(origPage, {
+      left: vb[0],
+      bottom: vb[1],
+      right: vb[2],
+      top: vb[3]
+    });
+
+    const capScale = Math.min(1, 13000 / Math.max(crop.w, crop.h));
+    const mapDrawW = crop.w * capScale;
+    const mapDrawH = crop.h * capScale;
+    const stripPxW = Math.min(2800, Math.max(1400, Math.round(mapDrawW * 2)));
+
+    const cards = [{ name: "Nền gốc", layer: null }].concat(state.layers.map((l) => ({ name: l.name, layer: l })));
+    for (const c of cards) {
+      const legendH = (incLeg && c.layer) ? Math.max(48, Math.round(mapDrawW * 0.068)) : 0;
+      const page = outDoc.addPage([mapDrawW, mapDrawH + legendH]);
+      await drawVectorPageContent(
+        outDoc, page, embPage, vp1, crop,
+        { mapX: 0, mapY: legendH, mapDrawW, mapDrawH },
+        c.layer ? [c.layer] : [],
+        { pdfOpacityPct: c.layer ? opac : 100, showLabels: false }
+      );
+      if (legendH > 0) {
+        const lBytes = renderSingleLayerLegendStripPngBytes(stripPxW, Math.round(legendH * stripPxW / mapDrawW), c.layer);
+        const lImg = await outDoc.embedPng(lBytes);
+        page.drawImage(lImg, { x: 0, y: 0, width: mapDrawW, height: legendH });
+      }
+    }
+    return await outDoc.save();
+  }
+
   async function buildDrawPdfBytes(customOpts) {
     const opts = Object.assign(getDrawExportOptions(), customOpts || {});
+    const quality = opts.quality || "vector";
+
+    // Tier 1: True 100% Vector PDF (preserves exact original CAD sharpness at infinite zoom)
+    if (quality === "vector" && opts.lightPaper !== false && pdfPage) {
+      try {
+        const vecBytes = await buildDrawVectorPdfBytes(opts);
+        if (vecBytes && vecBytes.length > 0) {
+          return { bytes: vecBytes, mode: "vector" };
+        }
+      } catch (vecErr) {
+        try { console.warn("Vector PDF fallback to HD raster:", vecErr); } catch (_) {}
+      }
+    }
+
+    // Tier 2: Ultra-HD / Standard Raster PDF fallback (works offline, on Dark CAD, and on fallback grid)
+    const rawCrop = getDrawExportCropBox(opts.cropMode || "full");
+    const aspect = (rawCrop.h || state.worldH) / Math.max(1, rawCrop.w || state.worldW);
+    const desiredW = opts.targetW || (quality === "standard" ? 2400 : 4096);
+    const safeW = computeSafeTargetW(desiredW, aspect);
+    const jpegQ = (quality === "standard") ? 0.92 : 0.96;
+
     const off = document.createElement("canvas");
-    await renderCompositeToCanvas(off, Object.assign({}, opts, { targetW: opts.targetW || 2400, highResPdf: true }));
-    const jpgUrl = off.toDataURL("image/jpeg", 0.92);
+    await renderCompositeToCanvas(off, Object.assign({}, opts, { targetW: safeW, highResPdf: true }));
+    const jpgUrl = off.toDataURL("image/jpeg", jpegQ);
     const jpegBytes = dataUrlToUint8Array(jpgUrl);
     const pgSize = getPdfPageSizePt(opts.paper || "auto", off.width, off.height);
-    return buildPdfFromJpegPages([{
+    const bytes = buildPdfFromJpegPages([{
       jpegBytes,
       pxW: off.width,
       pxH: off.height,
@@ -3014,18 +4069,25 @@
       pageHpt: pgSize.h,
       margin: pgSize.margin
     }]);
+    return { bytes, mode: quality === "standard" ? "standard" : "hd", pxW: off.width, pxH: off.height };
   }
 
   async function exportDrawPdf() {
     setExportBusy(true);
-    showToast("Đang dựng file PDF độ phân giải cao...", 4000);
+    const opts = getDrawExportOptions();
+    showToast(opts.quality === "vector" ? "Đang xuất PDF Vector gốc 100% siêu nét..." : "Đang dựng file PDF độ phân giải cao...", 5000);
     try {
-      const pdfBytes = await buildDrawPdfBytes();
+      const result = await buildDrawPdfBytes(opts);
+      const pdfBytes = result.bytes || result;
       const baseName = state.pdfName ? sanitizeFilename(state.pdfName.replace(/\.pdf$/i, "")) : "horizon_ban_ve";
       const fileName = baseName + "_ve_" + new Date().toISOString().slice(0, 10) + ".pdf";
-      if (downloadPdfBytes(pdfBytes, fileName)) {
+      const res = downloadPdfBytes(pdfBytes, fileName);
+      if (res) {
         closeModal("modalExportDraw");
-        showToast("Đã xuất file PDF: " + fileName, 3200);
+        const tag = result.mode === "vector" ? " (Vector gốc 100%)" : (" (" + (result.pxW || 2400) + "px)");
+        showToast(res === "ios_modal"
+          ? ("File PDF" + tag + " đã sẵn sàng — chọn Lưu vào Tệp / Gửi Zalo")
+          : ("Đã xuất PDF" + tag + ": " + fileName), 3800);
       }
     } catch (err) {
       showToast("Lỗi xuất PDF: " + (err && err.message ? err.message : "không xác định"), 4500);
@@ -3036,15 +4098,19 @@
 
   async function exportDrawCompositePng() {
     setExportBusy(true);
-    showToast("Đang tạo ảnh PNG tổng hợp...", 3000);
+    showToast("Đang tạo ảnh PNG siêu nét...", 3500);
     try {
       const opts = getDrawExportOptions();
+      const rawCrop = getDrawExportCropBox(opts.cropMode || "full");
+      const safeW = computeSafeTargetW(opts.quality === "standard" ? 2400 : 3600, (rawCrop.h || state.worldH) / Math.max(1, rawCrop.w || state.worldW));
       const off = document.createElement("canvas");
-      await renderCompositeToCanvas(off, Object.assign({}, opts, { targetW: 2400, highResPdf: true }));
+      await renderCompositeToCanvas(off, Object.assign({}, opts, { targetW: safeW, highResPdf: true }));
       const baseName = state.pdfName ? sanitizeFilename(state.pdfName.replace(/\.pdf$/i, "")) : "horizon_ban_ve";
-      downloadCanvasPng(off, baseName + "_tong_hop_" + new Date().toISOString().slice(0, 10) + ".png");
-      closeModal("modalExportDraw");
-      showToast("Đã tải ảnh PNG tổng hợp");
+      const res = downloadCanvasPng(off, baseName + "_tong_hop_" + new Date().toISOString().slice(0, 10) + ".png");
+      if (res) {
+        closeModal("modalExportDraw");
+        showToast(res === "ios_modal" ? "Ảnh PNG đã sẵn sàng — chọn Lưu vào Tệp / Gửi Zalo" : ("Đã tải ảnh PNG (" + off.width + "×" + off.height + ")"), 3200);
+      }
     } catch (err) {
       showToast("Lỗi xuất PNG: " + (err && err.message ? err.message : "không xác định"), 4000);
     } finally {
@@ -3054,12 +4120,14 @@
 
   async function printDrawSheetNow() {
     setExportBusy(true);
-    showToast("Đang chuẩn bị bản in sắc nét...", 3000);
+    showToast("Đang chuẩn bị bản in sắc nét...", 3500);
     try {
       const opts = getDrawExportOptions();
+      const rawCrop = getDrawExportCropBox(opts.cropMode || "full");
+      const safeW = computeSafeTargetW(3200, (rawCrop.h || state.worldH) / Math.max(1, rawCrop.w || state.worldW));
       const off = document.createElement("canvas");
-      await renderCompositeToCanvas(off, Object.assign({}, opts, { targetW: 2400, highResPdf: true }));
-      const dataUrl = off.toDataURL("image/jpeg", 0.94);
+      await renderCompositeToCanvas(off, Object.assign({}, opts, { targetW: safeW, highResPdf: true }));
+      const dataUrl = off.toDataURL("image/jpeg", 0.96);
       const img = $("printSheetImg");
       await new Promise((resolve) => {
         img.onload = resolve;
@@ -3082,32 +4150,52 @@
   async function exportSplitMultiPagePdf() {
     const btn = $("btnSplitExportPdf");
     if (btn) btn.disabled = true;
-    showToast("Đang tạo PDF nhiều trang cho từng lớp màu...", 4500);
+    showToast("Đang tạo PDF nhiều trang siêu nét cho từng lớp màu...", 5000);
     try {
       const opac = parseInt($("splitPdfOpacity").value, 10);
       const incLeg = $("splitIncludeLegend").checked;
-      const cards = [{ name: "Nền gốc", layer: null }].concat(state.layers.map((l) => ({ name: l.name, layer: l })));
-      const pages = [];
-      const off = document.createElement("canvas");
-      for (const c of cards) {
-        renderLayerToCanvas(off, c.layer, c.layer ? opac : 100, incLeg, 1800);
-        const jpgUrl = off.toDataURL("image/jpeg", 0.9);
-        const jpegBytes = dataUrlToUint8Array(jpgUrl);
-        const pgSize = getPdfPageSizePt("auto", off.width, off.height);
-        pages.push({
-          jpegBytes,
-          pxW: off.width,
-          pxH: off.height,
-          pageWpt: pgSize.w,
-          pageHpt: pgSize.h,
-          margin: pgSize.margin
-        });
+      const cardsCount = state.layers.length + 1;
+      let pdfBytes = null;
+      let usedVector = false;
+
+      if (pdfPage) {
+        try {
+          pdfBytes = await buildSplitVectorPdfBytes(opac, incLeg);
+          if (pdfBytes && pdfBytes.length > 0) usedVector = true;
+        } catch (vecErr) {
+          try { console.warn("Split vector PDF fallback:", vecErr); } catch (_) {}
+        }
       }
-      const pdfBytes = buildPdfFromJpegPages(pages);
+
+      if (!pdfBytes) {
+        const cards = [{ name: "Nền gốc", layer: null }].concat(state.layers.map((l) => ({ name: l.name, layer: l })));
+        const pages = [];
+        const off = document.createElement("canvas");
+        for (const c of cards) {
+          await renderLayerHighResToCanvas(off, c.layer, c.layer ? opac : 100, incLeg, 3000);
+          const jpgUrl = off.toDataURL("image/jpeg", 0.95);
+          const jpegBytes = dataUrlToUint8Array(jpgUrl);
+          const pgSize = getPdfPageSizePt("auto", off.width, off.height);
+          pages.push({
+            jpegBytes,
+            pxW: off.width,
+            pxH: off.height,
+            pageWpt: pgSize.w,
+            pageHpt: pgSize.h,
+            margin: pgSize.margin
+          });
+        }
+        pdfBytes = buildPdfFromJpegPages(pages);
+      }
+
       const baseName = state.pdfName ? sanitizeFilename(state.pdfName.replace(/\.pdf$/i, "")) : "horizon_tach_lop";
       const fileName = baseName + "_tach_lop_" + new Date().toISOString().slice(0, 10) + ".pdf";
-      if (downloadPdfBytes(pdfBytes, fileName)) {
-        showToast("Đã xuất PDF " + pages.length + " trang: " + fileName, 3500);
+      const res = downloadPdfBytes(pdfBytes, fileName);
+      if (res) {
+        const tag = usedVector ? " (Vector gốc 100%)" : " (HD)";
+        showToast(res === "ios_modal"
+          ? ("PDF " + cardsCount + " trang" + tag + " đã sẵn sàng — chọn Lưu vào Tệp / Gửi Zalo")
+          : ("Đã xuất PDF " + cardsCount + " trang" + tag + ": " + fileName), 3800);
       }
     } catch (err) {
       showToast("Lỗi xuất PDF tách lớp: " + (err && err.message ? err.message : "không xác định"), 4500);
@@ -3168,12 +4256,17 @@
       });
     });
     grid.querySelectorAll("[data-split-dl]").forEach((b) => {
-      b.addEventListener("click", () => {
+      b.addEventListener("click", async () => {
         const card = cards.find((x) => x.id === b.dataset.splitDl);
         if (!card) return;
-        const off = document.createElement("canvas");
-        renderLayerToCanvas(off, card.layer, card.layer ? opac : 100, incLeg, 1800);
-        downloadCanvasPng(off, "horizon_" + sanitizeFilename(card.name) + ".png");
+        b.disabled = true;
+        try {
+          const off = document.createElement("canvas");
+          await renderLayerHighResToCanvas(off, card.layer, card.layer ? opac : 100, incLeg, 2800);
+          downloadCanvasPng(off, "horizon_" + sanitizeFilename(card.name) + ".png");
+        } finally {
+          b.disabled = false;
+        }
       });
     });
   }
@@ -3953,26 +5046,36 @@
     $("btnNudgeR").addEventListener("click", () => nudge(1, 0));
     $("btnNudgeU").addEventListener("click", () => nudge(0, -1));
     $("btnNudgeD").addEventListener("click", () => nudge(0, 1));
-    $("btnToggleOrtho").addEventListener("click", () => {
+    const toggleOrtho = () => {
       orthoLock = !orthoLock;
-      $("btnToggleOrtho").classList.toggle("btn-primary", orthoLock);
-      $("btnPolyOrtho").classList.toggle("btn-primary", orthoLock);
-    });
-    $("btnToggleSnap").addEventListener("click", () => {
+      syncSnapOrthoButtons();
+      renderUiSvg();
+    };
+    const toggleSnap = () => {
       snapEnabled = !snapEnabled;
-      $("btnToggleSnap").classList.toggle("btn-primary", snapEnabled);
-    });
+      syncSnapOrthoButtons();
+      renderUiSvg();
+    };
+    $("btnToggleOrtho").addEventListener("click", toggleOrtho);
+    $("btnToggleSnap").addEventListener("click", toggleSnap);
 
     // Polygon action bar
     $("btnPolyFinish").addEventListener("click", finishPolygon);
     $("btnPolyBack").addEventListener("click", doUndo);
-    $("btnPolyOrtho").addEventListener("click", () => {
-      orthoLock = !orthoLock;
-      $("btnPolyOrtho").classList.toggle("btn-primary", orthoLock);
-      $("btnToggleOrtho").classList.toggle("btn-primary", orthoLock);
-    });
+    $("btnPolyOrtho").addEventListener("click", toggleOrtho);
     $("btnPolyCancel").addEventListener("click", () => {
-      draftPoints = []; rectStartWorld = null; updatePolyBar(); renderUiSvg(); updateUndoRedoBtns();
+      clearDraft(); updatePolyBar(); updateLassoBar(); renderUiSvg(); updateUndoRedoBtns();
+    });
+
+    // Hybrid Lasso action bar
+    $("btnLassoFree").addEventListener("click", () => setLassoMode("freehand"));
+    $("btnLassoStraight").addEventListener("click", () => setLassoMode("straight"));
+    $("btnLassoSnap").addEventListener("click", toggleSnap);
+    $("btnLassoOrtho").addEventListener("click", toggleOrtho);
+    $("btnLassoFinish").addEventListener("click", finishPolygon);
+    $("btnLassoBack").addEventListener("click", doUndo);
+    $("btnLassoCancel").addEventListener("click", () => {
+      clearDraft(); updateLassoBar(); renderUiSvg(); updateUndoRedoBtns();
     });
 
     // Selection bar
@@ -4110,13 +5213,19 @@
     });
     $("btnExportJson").addEventListener("click", () => {
       try {
-        const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(blob);
+        const jsonText = JSON.stringify(state, null, 2);
         const baseName = state.pdfName ? sanitizeFilename(state.pdfName.replace(/\.pdf$/i, "")) : "horizon_project";
-        a.download = baseName + "_" + new Date().toISOString().slice(0, 10) + ".horizon.json";
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+        const fname = baseName + "_" + new Date().toISOString().slice(0, 10) + ".horizon.json";
+        if (isIosDevice()) {
+          const bytes = new TextEncoder().encode(jsonText);
+          closeModal("modalSave");
+          openFileReadyModal(bytes, "application/json", fname);
+          return;
+        }
+        const blob = new Blob([jsonText], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        triggerAnchorDownload(url, fname);
+        setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 60000);
         showToast("Đã tải file .horizon.json");
       } catch (_) { showToast("Không xuất được file — hãy dùng nút Copy mã HZN1"); }
     });
@@ -4198,7 +5307,7 @@
       if (!window.confirm("Xóa toàn bộ vùng màu, nét viết và ghim để vẽ lại từ đầu? (Giữ nguyên file PDF)")) return;
       pushHistory();
       state.regions = []; state.inks = []; state.pins = []; state.nextRegionSeq = 1;
-      selectedId = null; selectedType = null; draftPoints = [];
+      selectedId = null; selectedType = null; clearDraft();
       closeModal("modalDelete"); renderAll(); markDirty(true); showToast("Đã làm sạch để vẽ lại từ đầu");
     });
 
@@ -4210,7 +5319,7 @@
       });
     });
     $("btnStartCal2Pt").addEventListener("click", () => {
-      cal2PtMode = true; draftPoints = [];
+      cal2PtMode = true; clearDraft();
       closeModal("modalScale");
       setTool("measure");
       showToast("Chấm 2 điểm cách nhau " + calTargetMm.toLocaleString("vi-VN") + " mm", 3000);
@@ -4235,16 +5344,22 @@
     $("splitCropMode").addEventListener("change", renderSplitView);
     $("splitIncludeLegend").addEventListener("change", renderSplitView);
     $("btnSplitExportAll").addEventListener("click", () => {
+      if (isIosDevice()) {
+        showToast("Trên iPhone, hãy bấm '📄 Xuất PDF' để gộp tất cả các lớp thành 1 file PDF hoặc tải từng ảnh lẻ bên dưới", 4500);
+        return;
+      }
       const opac = parseInt($("splitPdfOpacity").value, 10);
       const incLeg = $("splitIncludeLegend").checked;
-      state.layers.forEach((l, i) => {
-        setTimeout(() => {
+      showToast("Đang xuất " + state.layers.length + " bản PNG siêu nét...");
+      (async () => {
+        for (let i = 0; i < state.layers.length; i++) {
+          const l = state.layers[i];
           const off = document.createElement("canvas");
-          renderLayerToCanvas(off, l, opac, incLeg, 1800);
+          await renderLayerHighResToCanvas(off, l, opac, incLeg, 2800);
           downloadCanvasPng(off, "horizon_" + (i + 1) + "_" + sanitizeFilename(l.name) + ".png");
-        }, i * 300);
-      });
-      showToast("Đang xuất " + state.layers.length + " bản PNG...");
+          await new Promise((r) => setTimeout(r, 250));
+        }
+      })();
     });
     $("btnSplitExportPdf").addEventListener("click", exportSplitMultiPagePdf);
     $("btnSplitPrint").addEventListener("click", () => {
@@ -4253,7 +5368,7 @@
     });
 
     // Draw Export PDF / Print modal controls
-    ["drawExpCrop", "drawExpPaper", "drawExpLayers", "drawExpIncludeLegend", "drawExpShowLabels", "drawExpLightPaper"].forEach((id) => {
+    ["drawExpQuality", "drawExpCrop", "drawExpPaper", "drawExpLayers", "drawExpIncludeLegend", "drawExpShowLabels", "drawExpLightPaper"].forEach((id) => {
       const el = $(id);
       if (el) el.addEventListener("change", scheduleDrawExportPreview);
     });
@@ -4263,6 +5378,37 @@
     $("btnDrawExportPdf").addEventListener("click", exportDrawPdf);
     $("btnDrawPrintNow").addEventListener("click", printDrawSheetNow);
     $("btnDrawExportPng").addEventListener("click", exportDrawCompositePng);
+
+    // Mobile / iOS Ready-to-Save modal actions (fresh user gesture -> guaranteed Share Sheet / Download)
+    $("btnFileReadyShare").addEventListener("click", async () => {
+      if (!pendingExport) return;
+      try {
+        const file = new File([pendingExport.bytes], pendingExport.filename, { type: pendingExport.mime });
+        if (navigator.canShare && !navigator.canShare({ files: [file] })) {
+          throw new Error("Trình duyệt không hỗ trợ chia sẻ tệp");
+        }
+        await navigator.share({ files: [file], title: pendingExport.filename });
+      } catch (err) {
+        if (err && err.name === "AbortError") return;
+        showToast("Không mở được bảng Chia sẻ — hãy bấm '⬇️ Tải thẳng về máy' bên dưới", 4000);
+      }
+    });
+    $("btnFileReadyDownload").addEventListener("click", () => {
+      if (!pendingExport) return;
+      triggerAnchorDownload(pendingExport.downloadUrl, pendingExport.filename);
+      showToast("Đã gửi yêu cầu tải về: " + pendingExport.filename, 3200);
+    });
+    $("btnFileReadyPreview").addEventListener("click", () => {
+      if (!pendingExport) return;
+      const a = document.createElement("a");
+      a.href = pendingExport.viewUrl;
+      a.target = "_blank";
+      a.rel = "noopener";
+      a.style.display = "none";
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { try { document.body.removeChild(a); } catch (_) {} }, 100);
+    });
 
     // Ensure browser Ctrl+P / File->Print from Draw tab prints the composite drawing cleanly
     window.addEventListener("beforeprint", () => {
@@ -4292,11 +5438,11 @@
         return;
       }
       if (e.key === "Escape") {
-        draftPoints = []; rectStartWorld = null; selectedId = null; selectedType = null;
+        clearDraft(); selectedId = null; selectedType = null;
         document.querySelectorAll(".modal-overlay.is-open").forEach((m) => m.classList.remove("is-open"));
-        updatePolyBar(); updateSelectionBar(); renderUiSvg(); return;
+        updatePolyBar(); updateLassoBar(); updateSelectionBar(); updateUndoRedoBtns(); renderUiSvg(); return;
       }
-      if (e.key === "Enter" && currentTool === "polygon" && draftPoints.length >= 3) { finishPolygon(); return; }
+      if (e.key === "Enter" && (currentTool === "polygon" || currentTool === "lasso") && draftPoints.length >= 3) { finishPolygon(); return; }
       const keyMap = { v: "edit", h: "pan", p: "polygon", r: "rect", l: "lasso", g: "bucket", m: "measure", t: "text", i: "ink" };
       const mapped = keyMap[e.key.toLowerCase()];
       if (mapped) setTool(mapped);
@@ -4311,7 +5457,7 @@
 
   // Expose safe read/debug API for automated QA agents
   window.__HORIZON_DEBUG__ = {
-    version: "2.0.7",
+    version: "2.0.10",
     getState: () => JSON.parse(JSON.stringify(state)),
     getMetrics: () => ({
       pdfKey: state.pdfKey,
@@ -4323,6 +5469,8 @@
       mmPerWorldPx: state.mmPerWorldPx,
       hasPdf: !!pdfPage,
       currentTool,
+      lassoMode: state.lassoMode,
+      draftCount: draftPoints.length,
       labelMode: state.labelMode,
       isDirty
     }),
@@ -4334,6 +5482,7 @@
     switchToSavedPdf,
     deleteSavedPdf,
     setTool,
+    setLassoMode,
     zoomFit,
     zoomH2,
     importProjectObject,
@@ -4349,7 +5498,11 @@
     },
     openDrawExportModal,
     buildDrawPdfBytes,
+    buildDrawVectorPdfBytes,
+    buildSplitVectorPdfBytes,
     buildPdfFromJpegPages,
+    isIosDevice,
+    openFileReadyModal,
     getCloudConfig: () => Object.assign({}, cloudCfg || defaultCloudCfg(), { anonKey: (cloudCfg && cloudCfg.anonKey) ? "***" : "" }),
     encodeCloudLink,
     decodeCloudLink,
@@ -4358,9 +5511,9 @@
     showAllLayers,
     resetAll: () => {
       state = createInitialState();
-      pdfDoc = null; pdfPage = null; pdfTextCache = [];
+      pdfDoc = null; pdfPage = null; pdfArrayBuffer = null; pdfTextCache = [];
       historyStack = []; redoStack = [];
-      selectedId = null; selectedType = null; draftPoints = [];
+      selectedId = null; selectedType = null; clearDraft();
       renderAll(); drawFallbackCadGrid(); zoomFit();
     }
   };
@@ -4415,6 +5568,7 @@
           const storedKey = storedPdf.pdfKey || computePdfKey(storedPdf.data, storedPdf.name);
           pdfDoc = await window.pdfjsLib.getDocument({ data: storedPdf.data.slice(0) }).promise;
           pdfPage = await pdfDoc.getPage(1);
+          pdfArrayBuffer = storedPdf.data.slice(0);
 
           // Seamless migration from v2.0.4 (no pdfKey saved yet) or sync with matching saved doc
           const savedDocs = getSavedDocsMap();
