@@ -26,11 +26,11 @@ Chưa có trình duyệt headless / Node.js trong môi trường đóng gói, n�
 | **PRINT-01** | Xuất PDF & In ở mục Vẽ | Bấm `🖨️ In / PDF` (hoặc `Ctrl+P`) trên tab Vẽ, đổi vùng xuất (`Toàn mặt bằng`/`Khung nhìn đang zoom`/`Khối H2`), khổ giấy (`Tự động`/`A4 Ngang`/`A3 Ngang`/`A4 Dọc`), bấm `📄 Xuất file PDF` và `🖨️ In trực tiếp` | Xem trước cập nhật đúng, file `.pdf` tải về mở được bằng trình đọc PDF chuẩn với đầy đủ lớp màu + bảng chú thích, hộp thoại In chỉ hiện bản vẽ không dính thanh công cụ |
 | **SPLIT-01** | Tách lớp & xuất PNG | Mở tab `Tách`, đổi `splitPdfOpacity` (`0%`/`35%`/`100%`), đổi `Toàn mặt bằng` <-> `Cận cảnh Khối H2` | Đủ thẻ nền + từng lớp màu; xuất PNG kèm khung ghi chú khi bật checkbox; hatch đồng đều giữa preview `640 px` và ảnh `1800 px` |
 | **PROG-01** | Tab Theo dõi tiến độ thi công | Mở tab `📊 Tiến độ`, bấm `🔄 Đồng bộ từ bản vẽ`, thêm hạng mục mới, đổi trạng thái (`Đang chờ` / `Đang làm` / `Chờ nghiệm thu` / `Đã hoàn thành` / `Tạm dừng`), kéo thanh `%`, lọc KPI, bấm `📋 Copy Zalo tiến độ` và `⬇️ Xuất CSV` | KPI đếm đúng từng trạng thái, đổi `Đã hoàn thành` tự nhảy `100%` & đồng bộ ngược về ghi chú lớp màu liên kết, dữ liệu lưu tách theo `pdfKey` trong `horizon_v2_docs` |
-| **LABOR-01** | Tab Quản lý công nhật & Hiệu suất | Mở tab `👷 Công nhật`, bấm `➕ Chấm công nhật`, chọn liên kết hạng mục Tiến độ + định mức mẫu (VD: 10 m²/công), nhập `4 thợ × 8h`, đơn giá `550,000 đ`, KL `45 m²`, bật cộng dồn vào Tiến độ rồi Lưu | Tự tính `4.00 công`, năng suất `11.25 m²/công`, hiệu suất `113% (Vượt định mức)`, đơn giá NC `48,889 đ/m²`, hiện thanh so sánh tổ đội, cộng dồn `45 m²` vào tab Tiến độ, xuất Zalo & CSV đúng UTF-8 |
+| **LABOR-01** | Tab Quản lý công nhật, Tăng ca OT & Hiệu suất | Mở tab `👷 Công nhật`, bấm `➕ Chấm công nhật`, nhập `4 thợ × 8h`, đơn giá `550,000 đ`, thêm Tăng ca `4 thợ × 2h` với hệ số tùy chỉnh `1.5×` (hoặc nhập tay `1.75`), KL `55 m²`, định mức `10 m²/công` rồi Lưu | Tự tính `5.00 công thực` (`4.00` thường + `1.00` OT thực), `5.50 công quy lương` (`1.50` công OT), năng suất `11.00 m²/công thực` (`110% · Vượt định mức`), tiền OT `825,000 đ`, tổng chi phí `3,025,000 đ`, đơn giá NC `55,000 đ/m²`, hiển thị badge `🌙 OT`, xuất Zalo & CSV 23 cột |
 
 ## API kiểm thử tự động (`window.__HORIZON_DEBUG__`)
 
-- `version` (`"2.0.11"`)
+- `version` (`"2.0.13"`)
 - `getState()`, `getMetrics()`, `getTransform()`
 - `setTool(tool)`, `zoomFit()`, `zoomH2()`
 - `importProjectObject(obj)`, `encodeBase64Utf8(str)`, `decodeBase64Utf8(code)`

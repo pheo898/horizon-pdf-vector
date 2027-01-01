@@ -2627,7 +2627,10 @@
       taskId: l.taskId ? String(l.taskId) : "",
       workName: String(l.workName || "").trim() || "Công việc thi công",
       workers: Math.max(0.5, Number(l.workers) || 1),
-      hoursPerWorker: Math.max(0.5, Math.min(24, Number(l.hoursPerWorker) || 8)),
+      hoursPerWorker: Math.max(0, Math.min(24, (l.hoursPerWorker !== undefined && l.hoursPerWorker !== "") ? Number(l.hoursPerWorker) : 8)),
+      otWorkers: Math.max(0, Number(l.otWorkers) || 0),
+      otHours: Math.max(0, Math.min(16, Number(l.otHours) || 0)),
+      otMultiplier: Math.max(0, (l.otMultiplier !== undefined && l.otMultiplier !== "" && isFinite(Number(l.otMultiplier))) ? Number(l.otMultiplier) : 1.5),
       wagePerDay: Math.max(0, Number(l.wagePerDay) || 0),
       qtyDone: Math.max(0, Number(l.qtyDone) || 0),
       unit: String(l.unit || "m²"),
@@ -4803,18 +4806,147 @@
     downloadCsvText(csv, "horizon_tien_do_" + todayIsoDate() + ".csv");
   }
 
-  // --- Daily Labor Management & Efficiency Evaluation ---
+  // --- Daily Labor Management & Efficiency Evaluation (TT 12/2021/TT-BXD Basic Norms + Custom OT) ---
+  const LABOR_NORM_REFS = [
+    // 1. Đào đắp & Nền móng (Chương AB)
+    { id: "ab_1131_1", group: "1. Đào đắp & Nền móng (AB)", code: "AB.1131", name: "Đào sửa hố móng thủ công — Đất cấp I", normPerManDay: 1.79, unit: "m³", manDaysPerUnit: "0,56 công/m³", refNote: "TT 12/2021/TT-BXD · Rộng ≤3m, sâu ≤1m" },
+    { id: "ab_1131_2", group: "1. Đào đắp & Nền móng (AB)", code: "AB.1131", name: "Đào sửa hố móng thủ công — Đất cấp II", normPerManDay: 1.22, unit: "m³", manDaysPerUnit: "0,82 công/m³", refNote: "TT 12/2021/TT-BXD · Rộng ≤3m, sâu ≤1m" },
+    { id: "ab_1131_3", group: "1. Đào đắp & Nền móng (AB)", code: "AB.1131", name: "Đào sửa hố móng thủ công — Đất cấp III", normPerManDay: 0.81, unit: "m³", manDaysPerUnit: "1,24 công/m³", refNote: "TT 12/2021/TT-BXD · Rộng ≤3m, sâu ≤1m" },
+    { id: "ab_13", group: "1. Đào đắp & Nền móng (AB)", code: "AB.13", name: "Đắp cát / đất công trình đầm cóc (K=0,95)", normPerManDay: 2.22, unit: "m³", manDaysPerUnit: "0,45 công/m³", refNote: "TT 12/2021/TT-BXD · Tham chiếu đầm thủ công/đầm cóc" },
+
+    // 2. Công tác Bê tông (Chương AF.1 - AF.3)
+    { id: "af_11", group: "2. Công tác Bê tông (AF)", code: "AF.111", name: "Đổ bê tông lót móng thủ công (đá 4×6)", normPerManDay: 0.95, unit: "m³", manDaysPerUnit: "1,05 công/m³", refNote: "TT 12/2021/TT-BXD · Trộn đổ thủ công/máy trộn tại chỗ" },
+    { id: "af_321", group: "2. Công tác Bê tông (AF)", code: "AF.321", name: "Đổ bê tông thương phẩm móng / đáy bể bằng bơm", normPerManDay: 5.56, unit: "m³", manDaysPerUnit: "0,18 công/m³", refNote: "TT 12/2021/TT-BXD · Bơm bê tông + đầm dùi" },
+    { id: "af_322", group: "2. Công tác Bê tông (AF)", code: "AF.322", name: "Đổ bê tông thương phẩm cột / vách bằng bơm", normPerManDay: 3.03, unit: "m³", manDaysPerUnit: "0,33 công/m³", refNote: "TT 12/2021/TT-BXD · Bơm bê tông cột, tường vách" },
+    { id: "af_323", group: "2. Công tác Bê tông (AF)", code: "AF.323", name: "Đổ bê tông thương phẩm dầm / sàn bằng bơm", normPerManDay: 4.17, unit: "m³", manDaysPerUnit: "0,24 công/m³", refNote: "TT 12/2021/TT-BXD · Bơm bê tông dầm, sàn" },
+    { id: "af_xoa", group: "2. Công tác Bê tông (AF)", code: "AF.HT", name: "Cán xoa phẳng hoàn thiện mặt bê tông sàn/đáy", normPerManDay: 12.5, unit: "m²", manDaysPerUnit: "0,08 công/m²", refNote: "Tham chiếu thi công cơ bản" },
+
+    // 3. Công tác Cốp pha / Ván khuôn (Chương AF.81)
+    { id: "af_811_m", group: "3. Cốp pha / Ván khuôn (AF.81)", code: "AF.811", name: "Lắp dựng + tháo dỡ ván khuôn móng (trọn gói)", normPerManDay: 5.56, unit: "m²", manDaysPerUnit: "18,0 công/100m²", refNote: "TT 12/2021/TT-BXD · Ván khuôn móng vuông/chữ nhật" },
+    { id: "af_811_v", group: "3. Cốp pha / Ván khuôn (AF.81)", code: "AF.811", name: "Lắp dựng cốp pha vách / cột (riêng phần lắp)", normPerManDay: 7.41, unit: "m²", manDaysPerUnit: "13,5 công/100m²", refNote: "Quy đổi ~65% phần lắp dựng từ AF.811" },
+    { id: "af_8114", group: "3. Cốp pha / Ván khuôn (AF.81)", code: "AF.8114", name: "Lắp dựng cốp pha dầm / sàn (riêng phần lắp)", normPerManDay: 7.14, unit: "m²", manDaysPerUnit: "14,0 công/100m²", refNote: "Quy đổi ~65% phần lắp dựng từ AF.8114" },
+    { id: "af_81_thao", group: "3. Cốp pha / Ván khuôn (AF.81)", code: "AF.81", name: "Tháo dỡ & vệ sinh cốp pha (riêng phần tháo)", normPerManDay: 18.18, unit: "m²", manDaysPerUnit: "5,5 công/100m²", refNote: "Quy đổi ~30% phần tháo dỡ & thu dọn từ AF.81" },
+
+    // 4. Công tác Cốt thép (Chương AF.61)
+    { id: "af_611", group: "4. Công tác Cốt thép (AF.61)", code: "AF.611", name: "Gia công & lắp dựng cốt thép móng", normPerManDay: 125, unit: "kg", manDaysPerUnit: "8,0 công/tấn", refNote: "TT 12/2021/TT-BXD · Cốt thép móng ĐK ≤18–>18mm" },
+    { id: "af_614", group: "4. Công tác Cốt thép (AF.61)", code: "AF.614", name: "Gia công & lắp dựng cốt thép cột, vách", normPerManDay: 100, unit: "kg", manDaysPerUnit: "10,0 công/tấn", refNote: "TT 12/2021/TT-BXD · Cốt thép cột, trụ, vách" },
+    { id: "af_615", group: "4. Công tác Cốt thép (AF.61)", code: "AF.615", name: "Gia công & lắp dựng cốt thép dầm, giằng", normPerManDay: 104, unit: "kg", manDaysPerUnit: "9,58 công/tấn", refNote: "TT 12/2021/TT-BXD · Cốt thép xà dầm, giằng" },
+    { id: "af_617", group: "4. Công tác Cốt thép (AF.61)", code: "AF.617", name: "Gia công & lắp dựng cốt thép sàn, mái", normPerManDay: 94.6, unit: "kg", manDaysPerUnit: "10,57 công/tấn", refNote: "TT 12/2021/TT-BXD · Cốt thép sàn mái (ĐK ≤10–18mm)" },
+
+    // 5. Công tác Xây & Trát (Chương AE / AK)
+    { id: "ae_221", group: "5. Xây tường & Trát (AE / AK)", code: "AE.221", name: "Xây tường gạch thẳng dày 100–110 mm", normPerManDay: 5.0, unit: "m²", manDaysPerUnit: "0,20 công/m²", refNote: "TT 12/2021/TT-BXD · Tường gạch ống/đặc dày ≤11cm" },
+    { id: "ae_222", group: "5. Xây tường & Trát (AE / AK)", code: "AE.222", name: "Xây tường gạch thẳng dày 200–220 mm", normPerManDay: 2.86, unit: "m²", manDaysPerUnit: "0,35 công/m²", refNote: "TT 12/2021/TT-BXD · Tường gạch dày ≤33cm" },
+    { id: "ak_212", group: "5. Xây tường & Trát (AE / AK)", code: "AK.212", name: "Trát tường trong dày 15 mm", normPerManDay: 6.25, unit: "m²", manDaysPerUnit: "0,16 công/m²", refNote: "TT 12/2021/TT-BXD · Vữa xi măng cát mịn" },
+    { id: "ak_211", group: "5. Xây tường & Trát (AE / AK)", code: "AK.211", name: "Trát tường ngoài dày 15 mm", normPerManDay: 5.0, unit: "m²", manDaysPerUnit: "0,20 công/m²", refNote: "TT 12/2021/TT-BXD · Trát tường ngoài nhà" },
+
+    // 6. Chống thấm & Hoàn thiện (Chương AK)
+    { id: "ak_9", group: "6. Chống thấm & Hoàn thiện (AK)", code: "AK.9", name: "Quét chống thấm bề mặt 2 lớp (Sika / gốc XM)", normPerManDay: 16.67, unit: "m²", manDaysPerUnit: "0,06 công/m²", refNote: "TT 12/2021/TT-BXD · Quét dung dịch chống thấm" },
+    { id: "ak_51", group: "6. Chống thấm & Hoàn thiện (AK)", code: "AK.51", name: "Lát nền gạch ceramic (400×400 – 600×600)", normPerManDay: 5.56, unit: "m²", manDaysPerUnit: "0,18 công/m²", refNote: "TT 12/2021/TT-BXD · Lát nền gạch hoàn thiện" },
+    { id: "ak_31", group: "6. Chống thấm & Hoàn thiện (AK)", code: "AK.31", name: "Ốp tường gạch ceramic", normPerManDay: 4.0, unit: "m²", manDaysPerUnit: "0,25 công/m²", refNote: "TT 12/2021/TT-BXD · Ốp gạch tường trong nhà" },
+    { id: "ht_ty", group: "6. Chống thấm & Hoàn thiện (AK)", code: "HT.TY", name: "Đục tẩy & vá lỗ ty chống thấm vách bể (Sika Grout)", normPerManDay: 35, unit: "điểm", manDaysPerUnit: "0,029 công/điểm", refNote: "Tham chiếu thi công bể ngầm hiện trường" }
+  ];
+
+  function populateLaborNormPresets() {
+    const sel = $("laborNormPreset");
+    if (!sel) return;
+    const groups = [];
+    const byGroup = {};
+    for (const item of LABOR_NORM_REFS) {
+      if (!byGroup[item.group]) { byGroup[item.group] = []; groups.push(item.group); }
+      byGroup[item.group].push(item);
+    }
+    sel.innerHTML = '<option value="">-- Chọn công tác chuẩn (TT 12/2021/TT-BXD) hoặc tự nhập --</option>' +
+      groups.map((g) =>
+        '<optgroup label="' + escapeHtml(g) + '">' +
+          byGroup[g].map((it) =>
+            '<option value="' + escapeHtml(it.id) + '">[' + escapeHtml(it.code) + '] ' + escapeHtml(it.name) + ' — ' + formatNum(it.normPerManDay, 2) + ' ' + escapeHtml(it.unit) + '/công</option>'
+          ).join("") +
+        '</optgroup>'
+      ).join("");
+  }
+
+  function renderNormRefList() {
+    const box = $("normRefList");
+    if (!box) return;
+    const q = (($("normRefSearchInput") && $("normRefSearchInput").value) || "").trim().toLowerCase();
+    const filtered = LABOR_NORM_REFS.filter((it) => {
+      if (!q) return true;
+      return it.name.toLowerCase().includes(q) || it.code.toLowerCase().includes(q) || it.group.toLowerCase().includes(q) || it.refNote.toLowerCase().includes(q);
+    });
+    if (filtered.length === 0) {
+      box.innerHTML = '<div class="empty-panel-state"><strong>Không tìm thấy đầu việc định mức phù hợp</strong></div>';
+      return;
+    }
+    const groups = [];
+    const byGroup = {};
+    for (const it of filtered) {
+      if (!byGroup[it.group]) { byGroup[it.group] = []; groups.push(it.group); }
+      byGroup[it.group].push(it);
+    }
+    box.innerHTML = groups.map((g) =>
+      '<div>' +
+        '<div class="norm-group-title">' + escapeHtml(g) + '</div>' +
+        '<div style="display:flex;flex-direction:column;gap:6px;">' +
+          byGroup[g].map((it) =>
+            '<div class="norm-ref-row">' +
+              '<div class="norm-ref-info">' +
+                '<div><span class="norm-code-tag">' + escapeHtml(it.code) + '</span><strong>' + escapeHtml(it.name) + '</strong></div>' +
+                '<div style="font-size:11px;color:#cbd5e1;">Chuẩn: <strong style="color:#38bdf8;">' + formatNum(it.normPerManDay, 2) + ' ' + escapeHtml(it.unit) + '/công</strong> · Hao phí: ' + escapeHtml(it.manDaysPerUnit) + '</div>' +
+                '<div style="font-size:10.5px;color:#94a3b8;">' + escapeHtml(it.refNote) + '</div>' +
+              '</div>' +
+              '<button type="button" class="btn-primary" data-apply-norm="' + escapeHtml(it.id) + '" style="padding:5px 9px;font-size:11px;">➕ Chấm công</button>' +
+            '</div>'
+          ).join("") +
+        '</div>' +
+      '</div>'
+    ).join("");
+
+    box.querySelectorAll("[data-apply-norm]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const ref = LABOR_NORM_REFS.find((x) => x.id === btn.dataset.applyNorm);
+        if (!ref) return;
+        closeModal("modalNormRef");
+        openLaborModal(null, {
+          workName: ref.name,
+          unit: ref.unit,
+          normPerManDay: ref.normPerManDay,
+          normRefId: ref.id
+        });
+      });
+    });
+  }
+
+  function openNormRefModal() {
+    if ($("normRefSearchInput")) $("normRefSearchInput").value = "";
+    renderNormRefList();
+    openModal("modalNormRef");
+  }
+
   function calcLaborMetrics(log) {
     const workers = Math.max(0, Number(log && log.workers) || 0);
-    const hoursPerWorker = Math.max(0, Number(log && log.hoursPerWorker) || 8);
-    const totalHours = workers * hoursPerWorker;
-    const manDays = totalHours / 8;
+    const hoursPerWorker = Math.max(0, (log && log.hoursPerWorker !== undefined && log.hoursPerWorker !== "") ? (Number(log.hoursPerWorker) || 0) : 8);
+    const regularHours = workers * hoursPerWorker;
+    const regularManDays = regularHours / 8;
+
+    const otHoursPerWorker = Math.max(0, Number(log && log.otHours) || 0);
+    const rawOtWorkers = Number(log && log.otWorkers) || 0;
+    const otWorkers = otHoursPerWorker > 0 ? (rawOtWorkers > 0 ? rawOtWorkers : workers) : 0;
+    const otTotalHours = otWorkers * otHoursPerWorker;
+    const otRawManDays = otTotalHours / 8;
+    const otMultiplier = Math.max(0, (log && log.otMultiplier !== undefined && log.otMultiplier !== "" && isFinite(Number(log.otMultiplier))) ? Number(log.otMultiplier) : 1.5);
+    const otPayManDays = otRawManDays * otMultiplier;
+
+    const totalHours = regularHours + otTotalHours;
+    const manDays = regularManDays + otRawManDays;       // Actual working man-days (8h eq) for true productivity
+    const payManDays = regularManDays + otPayManDays;    // Payable man-days after OT multiplier
     const qtyDone = Math.max(0, Number(log && log.qtyDone) || 0);
     const norm = Math.max(0, Number(log && log.normPerManDay) || 0);
     const wage = Math.max(0, Number(log && log.wagePerDay) || 0);
     const actualProd = manDays > 0 ? (qtyDone / manDays) : 0;
     const efficiencyPct = (norm > 0 && manDays > 0) ? ((actualProd / norm) * 100) : null;
-    const totalCost = manDays * wage;
+    const regularCost = regularManDays * wage;
+    const otCost = otPayManDays * wage;
+    const totalCost = regularCost + otCost;
     const unitLaborCost = qtyDone > 0 ? (totalCost / qtyDone) : 0;
     let grade = "Chưa đặt định mức";
     let gradeClass = "eff-na";
@@ -4825,7 +4957,13 @@
       else if (efficiencyPct >= 75) { grade = "Cần cải thiện"; gradeClass = "eff-warn"; borderColor = "#f59e0b"; }
       else { grade = "Kém hiệu quả"; gradeClass = "eff-low"; borderColor = "#ef4444"; }
     }
-    return { workers, hoursPerWorker, totalHours, manDays, qtyDone, norm, wage, actualProd, efficiencyPct, totalCost, unitLaborCost, grade, gradeClass, borderColor };
+    return {
+      workers, hoursPerWorker, regularHours, regularManDays,
+      otWorkers, otHoursPerWorker, otTotalHours, otRawManDays, otMultiplier, otPayManDays,
+      totalHours, manDays, payManDays, qtyDone, norm, wage,
+      actualProd, efficiencyPct, regularCost, otCost, totalCost, unitLaborCost,
+      grade, gradeClass, borderColor
+    };
   }
 
   function getFilteredLaborLogs(opts) {
@@ -4846,6 +4984,9 @@
     const items = getFilteredLaborLogs(opts);
     let totalWorkers = 0;
     let totalManDays = 0;
+    let totalPayManDays = 0;
+    let totalOtHours = 0;
+    let totalOtCost = 0;
     let totalCost = 0;
     let weightedEffNum = 0;
     let weightedEffDen = 0;
@@ -4856,6 +4997,9 @@
       const m = calcLaborMetrics(l);
       totalWorkers += m.workers;
       totalManDays += m.manDays;
+      totalPayManDays += m.payManDays;
+      totalOtHours += m.otTotalHours;
+      totalOtCost += m.otCost;
       totalCost += m.totalCost;
       if (m.efficiencyPct !== null) {
         weightedEffNum += m.efficiencyPct * m.manDays;
@@ -4864,8 +5008,11 @@
         else lowCount++;
       }
       const tKey = (l.team && l.team.trim()) ? l.team.trim() : "Chưa rõ tổ đội";
-      if (!byTeam[tKey]) byTeam[tKey] = { team: tKey, manDays: 0, cost: 0, effNum: 0, effDen: 0, entries: 0 };
+      if (!byTeam[tKey]) byTeam[tKey] = { team: tKey, manDays: 0, payManDays: 0, otHours: 0, otCost: 0, cost: 0, effNum: 0, effDen: 0, entries: 0 };
       byTeam[tKey].manDays += m.manDays;
+      byTeam[tKey].payManDays += m.payManDays;
+      byTeam[tKey].otHours += m.otTotalHours;
+      byTeam[tKey].otCost += m.otCost;
       byTeam[tKey].cost += m.totalCost;
       byTeam[tKey].entries++;
       if (m.efficiencyPct !== null) {
@@ -4877,11 +5024,14 @@
     const teams = Object.values(byTeam).map((t) => ({
       team: t.team,
       manDays: t.manDays,
+      payManDays: t.payManDays,
+      otHours: t.otHours,
+      otCost: t.otCost,
       cost: t.cost,
       entries: t.entries,
       avgEff: t.effDen > 0 ? (t.effNum / t.effDen) : null
     })).sort((a, b) => (b.avgEff ?? -1) - (a.avgEff ?? -1));
-    return { count: items.length, totalWorkers, totalManDays, totalCost, avgEff, goodCount, lowCount, teams, items };
+    return { count: items.length, totalWorkers, totalManDays, totalPayManDays, totalOtHours, totalOtCost, totalCost, avgEff, goodCount, lowCount, teams, items };
   }
 
   function renderLaborView() {
@@ -4907,12 +5057,18 @@
     const effValText = sum.avgEff !== null ? (Math.round(sum.avgEff) + "%") : "—";
     const effCls = sum.avgEff === null ? "" : (sum.avgEff >= 105 ? "kpi-good" : (sum.avgEff >= 90 ? "kpi-ok" : (sum.avgEff >= 75 ? "kpi-warn" : "kpi-bad")));
     const effSub = sum.avgEff === null ? "Nhập định mức để chấm điểm" : (sum.avgEff >= 105 ? "🟢 Vượt định mức chung" : (sum.avgEff >= 90 ? "🔵 Sử dụng công hiệu quả" : (sum.avgEff >= 75 ? "🟡 Dưới chuẩn — cần rà soát" : "🔴 Lãng phí công cao")));
+    const otKpiSub = sum.totalOtHours > 0
+      ? ("🌙 Gồm " + formatNum(sum.totalOtHours, 1) + "h OT · Quy lương: " + formatNum(sum.totalPayManDays, 2) + " công")
+      : (formatNum(sum.totalWorkers, 1) + " lượt thợ · " + sum.count + " mục");
+    const costKpiSub = sum.totalOtCost > 0
+      ? ("Trong đó OT: " + formatVnd(sum.totalOtCost))
+      : "Theo đơn giá đã nhập";
 
     kpiBox.innerHTML =
       '<div class="kpi-card">' +
         '<span class="kpi-label">👷 Tổng ngày công (8h)</span>' +
         '<span class="kpi-val kpi-ok">' + formatNum(sum.totalManDays, 2) + ' công</span>' +
-        '<span class="kpi-sub">' + formatNum(sum.totalWorkers, 1) + ' lượt thợ · ' + sum.count + ' mục</span>' +
+        '<span class="kpi-sub">' + escapeHtml(otKpiSub) + '</span>' +
       '</div>' +
       '<div class="kpi-card">' +
         '<span class="kpi-label">⚡ Hiệu suất công nhân TB</span>' +
@@ -4920,9 +5076,9 @@
         '<span class="kpi-sub">' + escapeHtml(effSub) + '</span>' +
       '</div>' +
       '<div class="kpi-card">' +
-        '<span class="kpi-label">💰 Chi phí công nhật</span>' +
+        '<span class="kpi-label">💰 Chi phí công nhật (gồm OT)</span>' +
         '<span class="kpi-val">' + formatVnd(sum.totalCost) + '</span>' +
-        '<span class="kpi-sub">Theo đơn giá đã nhập</span>' +
+        '<span class="kpi-sub">' + escapeHtml(costKpiSub) + '</span>' +
       '</div>' +
       '<div class="kpi-card">' +
         '<span class="kpi-label">📊 Đạt / Chưa đạt định mức</span>' +
@@ -4944,9 +5100,10 @@
             const pct = t.avgEff !== null ? Math.round(t.avgEff) : null;
             const barW = pct !== null ? Math.max(4, Math.min(100, Math.round((pct / 130) * 100))) : 0;
             const barCol = pct === null ? "#64748b" : (pct >= 105 ? "#22c55e" : (pct >= 90 ? "#38bdf8" : (pct >= 75 ? "#f59e0b" : "#ef4444")));
+            const otTxt = t.otHours > 0 ? (" · 🌙 " + formatNum(t.otHours, 1) + "h OT") : "";
             return '<div class="labor-bench-row">' +
               '<div class="labor-bench-head">' +
-                '<span><strong>' + escapeHtml(t.team) + '</strong> (' + formatNum(t.manDays, 2) + ' công · ' + formatVnd(t.cost) + ')</span>' +
+                '<span><strong>' + escapeHtml(t.team) + '</strong> (' + formatNum(t.manDays, 2) + ' công' + otTxt + ' · ' + formatVnd(t.cost) + ')</span>' +
                 '<strong style="color:' + barCol + ';">' + (pct !== null ? (pct + "% định mức") : "Chưa có định mức") + '</strong>' +
               '</div>' +
               '<div class="prog-track"><div class="prog-fill" style="width:' + barW + '%;background:' + barCol + ';"></div></div>' +
@@ -4960,7 +5117,7 @@
       listBox.innerHTML =
         '<div class="empty-panel-state">' +
           '<strong>Chưa có bản ghi công nhật nào cho ' + escapeHtml(rangeLabel) + '</strong>' +
-          '<span>Bấm <b>➕ Chấm công nhật</b> để nhập số công nhân, giờ làm và khối lượng hoàn thành trong ngày — hệ thống sẽ tự tính năng suất (KL/công), % hiệu suất so với định mức và đơn giá nhân công thực tế.</span>' +
+          '<span>Bấm <b>➕ Chấm công nhật</b> để nhập số công nhân, giờ làm, giờ tăng ca (hệ số tùy chỉnh) và khối lượng hoàn thành trong ngày — hệ thống sẽ tự tính năng suất (KL/công), % hiệu suất và đơn giá nhân công thực tế.</span>' +
         '</div>';
       return;
     }
@@ -4969,24 +5126,29 @@
       const m = calcLaborMetrics(l);
       const effBadgeText = m.efficiencyPct !== null ? (Math.round(m.efficiencyPct) + "% · " + m.grade) : m.grade;
       const linkedTask = l.taskId ? (state.progressTasks || []).find((x) => x.id === l.taskId) : null;
+      const otBadge = m.otTotalHours > 0
+        ? '<span class="ot-badge">🌙 OT: ' + formatNum(m.otWorkers, 1) + ' thợ × ' + formatNum(m.otHoursPerWorker, 1) + 'h (×' + formatNum(m.otMultiplier, 2) + ')</span>'
+        : "";
       return '<div class="labor-card" style="border-left-color:' + m.borderColor + ';">' +
         '<div class="labor-card-top">' +
           '<div class="labor-card-title">' +
             escapeHtml(l.workName) +
             (linkedTask ? '<span class="doc-badge is-cloud">📊 ' + escapeHtml(linkedTask.name) + '</span>' : "") +
+            otBadge +
           '</div>' +
           '<span class="status-pill ' + m.gradeClass + '">' + escapeHtml(effBadgeText) + '</span>' +
         '</div>' +
         '<div class="labor-meta-row">' +
           '<span>📅 ' + formatViDate(l.date) + '</span>' +
           '<span>👷 <strong>' + escapeHtml(l.team || "Chưa rõ tổ đội") + '</strong></span>' +
-          '<span>👥 ' + formatNum(m.workers, 1) + ' thợ × ' + formatNum(m.hoursPerWorker, 1) + 'h = <strong>' + formatNum(m.manDays, 2) + ' công</strong></span>' +
+          '<span>👥 Thường: ' + formatNum(m.workers, 1) + ' thợ × ' + formatNum(m.hoursPerWorker, 1) + 'h (' + formatNum(m.regularManDays, 2) + ' công)' +
+            (m.otTotalHours > 0 ? (' + OT: ' + formatNum(m.otRawManDays, 2) + ' công thực / <strong>' + formatNum(m.otPayManDays, 2) + ' công lương</strong>') : '') + '</span>' +
         '</div>' +
         '<div class="labor-metrics-grid">' +
           '<div class="labor-metric-cell"><span>KL hoàn thành</span><strong>' + formatNum(m.qtyDone, 2) + ' ' + escapeHtml(l.unit) + '</strong></div>' +
           '<div class="labor-metric-cell"><span>Năng suất thực tế</span><strong style="color:#38bdf8;">' + formatNum(m.actualProd, 2) + ' ' + escapeHtml(l.unit) + '/công</strong></div>' +
           '<div class="labor-metric-cell"><span>Định mức chuẩn</span><strong>' + (m.norm > 0 ? (formatNum(m.norm, 2) + " " + escapeHtml(l.unit) + "/công") : "Chưa đặt") + '</strong></div>' +
-          '<div class="labor-metric-cell"><span>Chi phí ngày công</span><strong>' + formatVnd(m.totalCost) + '</strong></div>' +
+          '<div class="labor-metric-cell"><span>Tổng chi phí' + (m.otCost > 0 ? ' (OT: ' + formatVnd(m.otCost) + ')' : '') + '</span><strong>' + formatVnd(m.totalCost) + '</strong></div>' +
           '<div class="labor-metric-cell"><span>Đơn giá NC thực tế</span><strong style="color:#fbbf24;">' + (m.qtyDone > 0 && m.totalCost > 0 ? (formatVnd(m.unitLaborCost) + "/" + escapeHtml(l.unit)) : "—") + '</strong></div>' +
         '</div>' +
         (l.note ? '<div style="font-size:11.5px;color:#94a3b8;">📝 ' + escapeHtml(l.note) + '</div>' : "") +
@@ -5009,6 +5171,9 @@
           workName: src.workName,
           workers: src.workers,
           hoursPerWorker: src.hoursPerWorker,
+          otWorkers: src.otWorkers,
+          otHours: src.otHours,
+          otMultiplier: src.otMultiplier,
           wagePerDay: src.wagePerDay,
           unit: src.unit,
           normPerManDay: src.normPerManDay
@@ -5033,20 +5198,32 @@
   function updateLaborLivePreview() {
     const box = $("laborLivePreview");
     if (!box) return;
+    const rawHours = $("laborHoursInput").value;
+    const rawOtMult = $("laborOtMultInput") ? $("laborOtMultInput").value : "1.5";
     const m = calcLaborMetrics({
       workers: parseFloat($("laborWorkersInput").value) || 0,
-      hoursPerWorker: parseFloat($("laborHoursInput").value) || 8,
+      hoursPerWorker: rawHours === "" ? 8 : (parseFloat(rawHours) || 0),
+      otWorkers: $("laborOtWorkersInput") ? (parseFloat($("laborOtWorkersInput").value) || 0) : 0,
+      otHours: $("laborOtHoursInput") ? (parseFloat($("laborOtHoursInput").value) || 0) : 0,
+      otMultiplier: rawOtMult === "" ? 1.5 : (parseFloat(rawOtMult) || 0),
       wagePerDay: parseFloat($("laborWageInput").value) || 0,
       qtyDone: parseFloat($("laborQtyDoneInput").value) || 0,
       normPerManDay: parseFloat($("laborNormInput").value) || 0
     });
+    document.querySelectorAll(".ot-preset-btn[data-ot-mult]").forEach((btn) => {
+      btn.classList.toggle("is-active", Math.abs((parseFloat(btn.dataset.otMult) || 0) - m.otMultiplier) < 0.001);
+    });
     const unit = $("laborUnitInput").value || "m²";
     const effColor = m.efficiencyPct === null ? "#94a3b8" : m.borderColor;
+    const otLine = m.otTotalHours > 0
+      ? ('<div>🌙 Tăng ca (×' + formatNum(m.otMultiplier, 2) + '): <strong style="color:#fcd34d;">' + formatNum(m.otPayManDays, 2) + ' công lương</strong> (' + formatVnd(m.otCost) + ')</div>')
+      : ('<div>Tổng chi phí ngày công: <strong>' + formatVnd(m.totalCost) + '</strong></div>');
     box.innerHTML =
-      '<div>Tổng công quy đổi: <strong style="color:#38bdf8;">' + formatNum(m.manDays, 2) + ' công</strong> (' + formatNum(m.totalHours, 1) + 'h)</div>' +
+      '<div>Công thực tế: <strong style="color:#38bdf8;">' + formatNum(m.manDays, 2) + ' công</strong> (' + formatNum(m.totalHours, 1) + 'h' + (m.otTotalHours > 0 ? (' · Lương: ' + formatNum(m.payManDays, 2) + 'c') : '') + ')</div>' +
       '<div>Năng suất thực tế: <strong>' + formatNum(m.actualProd, 2) + ' ' + escapeHtml(unit) + '/công</strong></div>' +
       '<div>Hiệu suất định mức: <strong style="color:' + effColor + ';">' + (m.efficiencyPct !== null ? (Math.round(m.efficiencyPct) + "% (" + m.grade + ")") : "Chưa đặt định mức") + '</strong></div>' +
-      '<div>Đơn giá NC thực tế: <strong style="color:#fbbf24;">' + (m.qtyDone > 0 && m.totalCost > 0 ? (formatVnd(m.unitLaborCost) + "/" + escapeHtml(unit)) : formatVnd(m.totalCost)) + '</strong></div>';
+      otLine +
+      '<div style="grid-column:1 / -1;">Tổng chi phí: <strong>' + formatVnd(m.totalCost) + '</strong> · Đơn giá NC thực tế: <strong style="color:#fbbf24;">' + (m.qtyDone > 0 && m.totalCost > 0 ? (formatVnd(m.unitLaborCost) + "/" + escapeHtml(unit)) : "—") + '</strong></div>';
   }
 
   function openLaborModal(editId, prefill) {
@@ -5064,10 +5241,20 @@
     $("laborItemDateInput").value = existing ? existing.date : (pf.date || laborSelectedDate || todayIsoDate());
     $("laborTeamInput").value = existing ? existing.team : (pf.team || "");
     $("laborTaskLinkSelect").value = existing ? (existing.taskId || "") : (pf.taskId || "");
+    populateLaborNormPresets();
     $("laborWorkNameInput").value = existing ? existing.workName : (pf.workName || "");
-    $("laborNormPreset").value = "";
+    $("laborNormPreset").value = pf.normRefId || "";
+    const refHint = pf.normRefId ? LABOR_NORM_REFS.find((x) => x.id === pf.normRefId) : null;
+    if ($("laborNormHint")) {
+      $("laborNormHint").textContent = refHint
+        ? ("[" + refHint.code + "] Hao phí chuẩn: " + refHint.manDaysPerUnit + " (" + refHint.refNote + ")")
+        : "Quy đổi từ định mức dự toán cơ bản TT 12/2021/TT-BXD (có thể chỉnh tay theo điều kiện hiện trường).";
+    }
     $("laborWorkersInput").value = existing ? existing.workers : (pf.workers || 4);
-    $("laborHoursInput").value = existing ? existing.hoursPerWorker : (pf.hoursPerWorker || 8);
+    $("laborHoursInput").value = existing ? existing.hoursPerWorker : (pf.hoursPerWorker !== undefined ? pf.hoursPerWorker : 8);
+    if ($("laborOtWorkersInput")) $("laborOtWorkersInput").value = existing && existing.otWorkers ? existing.otWorkers : (pf.otWorkers ? pf.otWorkers : "");
+    if ($("laborOtHoursInput")) $("laborOtHoursInput").value = existing ? (existing.otHours || 0) : (pf.otHours || 0);
+    if ($("laborOtMultInput")) $("laborOtMultInput").value = existing && existing.otMultiplier !== undefined ? existing.otMultiplier : (pf.otMultiplier !== undefined ? pf.otMultiplier : 1.5);
     $("laborWageInput").value = existing ? existing.wagePerDay : (pf.wagePerDay !== undefined ? pf.wagePerDay : 550000);
     $("laborQtyDoneInput").value = existing ? existing.qtyDone : "";
     $("laborUnitInput").value = existing ? (existing.unit || "m²") : (pf.unit || "m²");
@@ -5087,6 +5274,10 @@
     if (!team) { showToast("Vui lòng nhập tên tổ đội / nhóm thợ"); return; }
     if (!Array.isArray(state.laborLogs)) state.laborLogs = [];
     const editId = ($("laborEditId").value || "").trim();
+    const rawHours = $("laborHoursInput").value;
+    const rawOtMult = $("laborOtMultInput") ? $("laborOtMultInput").value : "1.5";
+    const otHours = $("laborOtHoursInput") ? Math.max(0, Math.min(16, parseFloat($("laborOtHoursInput").value) || 0)) : 0;
+    const otWorkers = otHours > 0 && $("laborOtWorkersInput") ? Math.max(0, parseFloat($("laborOtWorkersInput").value) || 0) : 0;
     const payload = {
       id: editId || ("lb_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6)),
       date: $("laborItemDateInput").value || todayIsoDate(),
@@ -5094,7 +5285,10 @@
       taskId: $("laborTaskLinkSelect").value || "",
       workName,
       workers: Math.max(0.5, parseFloat($("laborWorkersInput").value) || 1),
-      hoursPerWorker: Math.max(0.5, Math.min(24, parseFloat($("laborHoursInput").value) || 8)),
+      hoursPerWorker: Math.max(0, Math.min(24, rawHours === "" ? 8 : (parseFloat(rawHours) || 0))),
+      otWorkers,
+      otHours,
+      otMultiplier: Math.max(0, rawOtMult === "" ? 1.5 : (parseFloat(rawOtMult) || 0)),
       wagePerDay: Math.max(0, parseFloat($("laborWageInput").value) || 0),
       qtyDone: Math.max(0, parseFloat($("laborQtyDoneInput").value) || 0),
       unit: $("laborUnitInput").value || "m²",
@@ -5133,10 +5327,13 @@
     const refDate = laborSelectedDate || todayIsoDate();
     const sum = getLaborSummary();
     const scopeLabel = range === "day" ? ("NGÀY " + formatViDate(refDate)) : (range === "7d" ? ("7 NGÀY ĐẾN " + formatViDate(refDate)) : "TOÀN DỰ ÁN");
+    const otHead = sum.totalOtHours > 0
+      ? (" | 🌙 OT: " + formatNum(sum.totalOtHours, 1) + "h (" + formatVnd(sum.totalOtCost) + ")")
+      : "";
     const lines = [
       "👷 BÁO CÁO CÔNG NHẬT & HIỆU SUẤT — " + scopeLabel,
       state.pdfName ? ("📄 Bản vẽ: " + state.pdfName) : "📄 Dự án Horizon",
-      "👥 Tổng công: " + formatNum(sum.totalManDays, 2) + " công (" + formatNum(sum.totalWorkers, 1) + " lượt thợ) | 💰 " + formatVnd(sum.totalCost),
+      "👥 Tổng công thực: " + formatNum(sum.totalManDays, 2) + " công (Quy lương: " + formatNum(sum.totalPayManDays, 2) + " công) | 💰 " + formatVnd(sum.totalCost) + otHead,
       "⚡ Hiệu suất TB: " + (sum.avgEff !== null ? (Math.round(sum.avgEff) + "% định mức (Đạt: " + sum.goodCount + " | Chưa đạt: " + sum.lowCount + ")") : "Chưa đặt định mức"),
       "--------------------------------"
     ];
@@ -5144,8 +5341,11 @@
       const m = calcLaborMetrics(l);
       const effTxt = m.efficiencyPct !== null ? (" → " + Math.round(m.efficiencyPct) + "% (" + m.grade + ")") : "";
       const costTxt = (m.qtyDone > 0 && m.totalCost > 0) ? (" | ĐG: " + formatVnd(m.unitLaborCost) + "/" + l.unit) : "";
+      const otTxt = m.otTotalHours > 0
+        ? (" + OT " + formatNum(m.otWorkers, 1) + " thợ × " + formatNum(m.otHoursPerWorker, 1) + "h (×" + formatNum(m.otMultiplier, 2) + ")")
+        : "";
       lines.push("● [" + l.team + "] " + l.workName + " (" + formatViDate(l.date) + ")");
-      lines.push("  • " + formatNum(m.workers, 1) + " thợ × " + formatNum(m.hoursPerWorker, 1) + "h = " + formatNum(m.manDays, 2) + " công | KL: " + formatNum(m.qtyDone, 2) + " " + l.unit);
+      lines.push("  • " + formatNum(m.workers, 1) + " thợ × " + formatNum(m.hoursPerWorker, 1) + "h" + otTxt + " = " + formatNum(m.manDays, 2) + " công thực (" + formatNum(m.payManDays, 2) + " công lương) | KL: " + formatNum(m.qtyDone, 2) + " " + l.unit);
       lines.push("  • Năng suất: " + formatNum(m.actualProd, 2) + " " + l.unit + "/công" + (m.norm > 0 ? (" (ĐM: " + formatNum(m.norm, 2) + ")") : "") + effTxt + costTxt);
       if (l.note) lines.push("  • Ghi chú: " + l.note);
     }
@@ -5154,14 +5354,21 @@
 
   function exportLaborCsv() {
     const items = getFilteredLaborLogs();
-    const header = ["Ngày", "Tổ đội", "Công việc", "Số CN", "Giờ/CN", "Tổng công (8h)", "KL hoàn thành", "Đơn vị", "Năng suất (KL/công)", "Định mức (/công)", "Hiệu suất (%)", "Đánh giá", "Chi phí công nhật (đ)", "Đơn giá NC thực tế (đ/ĐV)", "Ghi chú"];
+    const header = [
+      "Ngày", "Tổ đội", "Công việc", "Số CN", "Giờ thường/CN", "Công thường (8h)",
+      "Số CN tăng ca", "Giờ OT/CN", "Hệ số OT", "Tổng giờ OT", "Công OT quy lương",
+      "Tổng công thực (8h)", "Tổng công quy lương", "KL hoàn thành", "Đơn vị",
+      "Năng suất (KL/công thực)", "Định mức (/công)", "Hiệu suất (%)", "Đánh giá",
+      "Tiền tăng ca (đ)", "Tổng chi phí công nhật (đ)", "Đơn giá NC thực tế (đ/ĐV)", "Ghi chú"
+    ];
     const rows = items.map((l) => {
       const m = calcLaborMetrics(l);
       return [
-        l.date, l.team, l.workName, m.workers, m.hoursPerWorker, Number(m.manDays.toFixed(2)),
-        m.qtyDone, l.unit, Number(m.actualProd.toFixed(2)), m.norm || "",
-        m.efficiencyPct !== null ? Math.round(m.efficiencyPct) : "", m.grade,
-        Math.round(m.totalCost), m.qtyDone > 0 ? Math.round(m.unitLaborCost) : "", l.note || ""
+        l.date, l.team, l.workName, m.workers, m.hoursPerWorker, Number(m.regularManDays.toFixed(2)),
+        m.otWorkers, m.otHoursPerWorker, m.otTotalHours > 0 ? m.otMultiplier : "", Number(m.otTotalHours.toFixed(2)), Number(m.otPayManDays.toFixed(2)),
+        Number(m.manDays.toFixed(2)), Number(m.payManDays.toFixed(2)), m.qtyDone, l.unit,
+        Number(m.actualProd.toFixed(2)), m.norm || "", m.efficiencyPct !== null ? Math.round(m.efficiencyPct) : "", m.grade,
+        Math.round(m.otCost), Math.round(m.totalCost), m.qtyDone > 0 ? Math.round(m.unitLaborCost) : "", l.note || ""
       ];
     });
     const csv = [header].concat(rows).map((r) => r.map(csvEscape).join(",")).join("\r\n");
@@ -5837,18 +6044,30 @@
         updateLaborLivePreview();
       }
     });
+    populateLaborNormPresets();
+    if ($("btnLaborNormTable")) $("btnLaborNormTable").addEventListener("click", openNormRefModal);
+    if ($("normRefSearchInput")) $("normRefSearchInput").addEventListener("input", renderNormRefList);
     if ($("laborNormPreset")) $("laborNormPreset").addEventListener("change", () => {
-      const raw = $("laborNormPreset").value;
-      if (!raw) return;
-      const parts = raw.split("|");
-      if (parts.length >= 3) {
-        $("laborNormInput").value = parts[1];
-        $("laborUnitInput").value = parts[2];
-        updateLaborLivePreview();
+      const refId = $("laborNormPreset").value;
+      const ref = LABOR_NORM_REFS.find((x) => x.id === refId);
+      if (!ref) {
+        if ($("laborNormHint")) $("laborNormHint").textContent = "Quy đổi từ định mức dự toán cơ bản TT 12/2021/TT-BXD (có thể chỉnh tay theo điều kiện hiện trường).";
+        return;
       }
+      $("laborNormInput").value = ref.normPerManDay;
+      $("laborUnitInput").value = ref.unit;
+      if (!$("laborWorkNameInput").value.trim()) $("laborWorkNameInput").value = ref.name;
+      if ($("laborNormHint")) $("laborNormHint").textContent = "[" + ref.code + "] Hao phí chuẩn: " + ref.manDaysPerUnit + " (" + ref.refNote + ")";
+      updateLaborLivePreview();
     });
-    ["laborWorkersInput", "laborHoursInput", "laborWageInput", "laborQtyDoneInput", "laborUnitInput", "laborNormInput"].forEach((id) => {
+    ["laborWorkersInput", "laborHoursInput", "laborOtWorkersInput", "laborOtHoursInput", "laborOtMultInput", "laborWageInput", "laborQtyDoneInput", "laborUnitInput", "laborNormInput"].forEach((id) => {
       if ($(id)) $(id).addEventListener("input", updateLaborLivePreview);
+    });
+    document.querySelectorAll(".ot-preset-btn[data-ot-mult]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if ($("laborOtMultInput")) $("laborOtMultInput").value = btn.dataset.otMult;
+        updateLaborLivePreview();
+      });
     });
     if ($("btnLaborSaveItem")) $("btnLaborSaveItem").addEventListener("click", saveLaborModal);
     $("btnUndo").addEventListener("click", doUndo);
@@ -6438,7 +6657,8 @@
 
   // Expose safe read/debug API for automated QA agents
   window.__HORIZON_DEBUG__ = {
-    version: "2.0.11",
+    version: "2.0.13",
+    LABOR_NORM_REFS,
     getState: () => JSON.parse(JSON.stringify(state)),
     getMetrics: () => ({
       pdfKey: state.pdfKey,

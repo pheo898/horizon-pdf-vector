@@ -7,7 +7,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#0f172a">
 <title>Horizon PDF Vector — Đa Lớp &amp; S Pen</title>
-<link rel="stylesheet" href="./styles.css?v=2.0.11">
+<link rel="stylesheet" href="./styles.css?v=2.0.13">
 </head>
 <body>
 
@@ -258,6 +258,7 @@
           </select>
         </div>
         <div class="panel-toolbar-group">
+          <button id="btnLaborNormTable" type="button" title="Tra cứu bảng định mức lao động tham chiếu cơ bản (TT 12/2021/TT-BXD)">📘 Bảng định mức</button>
           <button id="btnLaborCopyZalo" type="button">📋 Copy Zalo công nhật</button>
           <button id="btnLaborExportCsv" type="button">⬇️ Xuất CSV</button>
         </div>
@@ -354,7 +355,7 @@
 <div id="modalSave" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="modalSaveTitle">
   <div class="modal-card">
     <div class="modal-head">
-      <h3 id="modalSaveTitle">💾 Lưu &amp; Mở lại dự án (3 tầng) <small style="color:#38bdf8;font-weight:500;font-size:11px;">v2.0.11</small></h3>
+      <h3 id="modalSaveTitle">💾 Lưu &amp; Mở lại dự án (3 tầng) <small style="color:#38bdf8;font-weight:500;font-size:11px;">v2.0.13</small></h3>
       <button class="modal-close" data-close="modalSave" type="button">✕</button>
     </div>
     <div class="modal-body">
@@ -825,19 +826,11 @@
         <input type="text" id="laborWorkNameInput" placeholder="VD: Lắp dựng cốp pha vách W-250A, Vá lỗ ty bể H2...">
       </div>
       <div class="form-row">
-        <label for="laborNormPreset">Chọn nhanh định mức tham khảo (mục tiêu / 1 công 8h)</label>
+        <label for="laborNormPreset">Định mức lao động tham chiếu cơ bản (TT 12/2021/TT-BXD — 1 công 8h)</label>
         <select id="laborNormPreset">
-          <option value="">-- Tự nhập định mức bên dưới --</option>
-          <option value="formwork_install|10|m²">Lắp dựng cốp pha vách/sàn (10 m²/công)</option>
-          <option value="formwork_strip|22|m²">Tháo dỡ &amp; vệ sinh cốp pha (22 m²/công)</option>
-          <option value="rebar|180|kg">Gia công &amp; lắp dựng cốt thép (180 kg/công)</option>
-          <option value="concrete|4.5|m³">Đổ &amp; đầm bê tông thủ công/bơm (4.5 m³/công)</option>
-          <option value="brick|6|m²">Xây tường gạch (6 m²/công)</option>
-          <option value="plaster|12|m²">Trát tường hoàn thiện (12 m²/công)</option>
-          <option value="excavate|3.5|m³">Đào sửa hố móng thủ công (3.5 m³/công)</option>
-          <option value="tie_patch|35|điểm">Vá lỗ ty chống thấm bể (35 điểm/công)</option>
-          <option value="waterproof|25|m²">Quét chống thấm bề mặt (25 m²/công)</option>
+          <option value="">-- Chọn công tác chuẩn hoặc tự nhập bên dưới --</option>
         </select>
+        <small id="laborNormHint" style="font-size:11px;color:#94a3b8;">Quy đổi từ định mức dự toán cơ bản TT 12/2021/TT-BXD (có thể chỉnh tay theo điều kiện hiện trường).</small>
       </div>
       <div class="form-grid-3">
         <div class="form-row">
@@ -845,12 +838,37 @@
           <input type="number" id="laborWorkersInput" step="1" min="0.5" value="4">
         </div>
         <div class="form-row">
-          <label for="laborHoursInput">Giờ / người (8h=1 công)</label>
-          <input type="number" id="laborHoursInput" step="0.5" min="0.5" max="24" value="8">
+          <label for="laborHoursInput">Giờ thường / CN (8h=1 công)</label>
+          <input type="number" id="laborHoursInput" step="0.5" min="0" max="24" value="8">
         </div>
         <div class="form-row">
           <label for="laborWageInput">Đơn giá (đ/công)</label>
           <input type="number" id="laborWageInput" step="10000" min="0" value="550000">
+        </div>
+      </div>
+      <div class="ot-box">
+        <div class="ot-box-head">
+          <strong>🌙 Tăng ca (OT) — Hệ số tùy chỉnh</strong>
+          <div class="ot-mult-presets" role="group" aria-label="Chọn nhanh hệ số tăng ca">
+            <button type="button" class="ot-preset-btn" data-ot-mult="1">1.0×</button>
+            <button type="button" class="ot-preset-btn" data-ot-mult="1.5">1.5×</button>
+            <button type="button" class="ot-preset-btn" data-ot-mult="2">2.0×</button>
+            <button type="button" class="ot-preset-btn" data-ot-mult="3">3.0×</button>
+          </div>
+        </div>
+        <div class="form-grid-3">
+          <div class="form-row">
+            <label for="laborOtWorkersInput">Số CN tăng ca</label>
+            <input type="number" id="laborOtWorkersInput" step="1" min="0" placeholder="= Số CN thường">
+          </div>
+          <div class="form-row">
+            <label for="laborOtHoursInput">Giờ tăng ca / CN</label>
+            <input type="number" id="laborOtHoursInput" step="0.5" min="0" max="16" value="0">
+          </div>
+          <div class="form-row">
+            <label for="laborOtMultInput">Hệ số tăng ca (×)</label>
+            <input type="number" id="laborOtMultInput" step="0.05" min="0" value="1.5">
+          </div>
         </div>
       </div>
       <div class="form-grid-3">
@@ -896,6 +914,28 @@
   </div>
 </div>
 
+<!-- Standard Labor Norm Reference Modal (TT 12/2021/TT-BXD) -->
+<div id="modalNormRef" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="modalNormRefTitle">
+  <div class="modal-card" style="max-width:640px;">
+    <div class="modal-head">
+      <h3 id="modalNormRefTitle">📘 Bảng định mức lao động tham chiếu cơ bản (TT 12/2021/TT-BXD)</h3>
+      <button class="modal-close" data-close="modalNormRef" type="button">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-row">
+        <input type="text" id="normRefSearchInput" placeholder="Tìm công tác, mã định mức (VD: cốp pha, AF.61, cốt thép, xây, trát)...">
+      </div>
+      <small style="color:#94a3b8;font-size:11px;">
+        Sản lượng chuẩn <strong>KL / 1 công (8h)</strong> được quy đổi từ hao phí nhân công cơ bản theo <strong>Thông tư 12/2021/TT-BXD</strong> (Phần Xây dựng). Bấm <strong>Chấm công</strong> để áp ngay vào phiếu và tùy chỉnh theo điều kiện công trường.
+      </small>
+      <div id="normRefList" class="norm-ref-list"></div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn-primary" data-close="modalNormRef">Đóng</button>
+    </div>
+  </div>
+</div>
+
 <!-- Print Sheet Container (hidden on screen, shown only when printing Draw view) -->
 <div id="printSheet" aria-hidden="true">
   <img id="printSheetImg" alt="Bản in mặt bằng">
@@ -907,6 +947,6 @@
 <!-- Toast Notification -->
 <div id="toast" role="status" aria-live="polite"></div>
 
-<script src="./app.js?v=2.0.11"></script>
+<script src="./app.js?v=2.0.13"></script>
 </body>
 </html>
