@@ -7,7 +7,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#0f172a">
 <title>Horizon PDF Vector — Đa Lớp &amp; S Pen</title>
-<link rel="stylesheet" href="./styles.css?v=2.0.13">
+<link rel="stylesheet" href="./styles.css?v=2.0.16">
 </head>
 <body>
 
@@ -150,6 +150,38 @@
       <button id="btnLassoCancel" class="btn-danger" type="button" style="display:none;">✕ Hủy</button>
     </div>
 
+    <!-- Ink / Direct Keyboard Note Mode Bar -->
+    <div id="inkModeBar" class="float-action-bar">
+      <div class="lasso-seg" role="group" aria-label="Chế độ Viết tay / Bàn phím">
+        <button id="btnInkPen" class="btn-primary" type="button" title="Viết tay trực tiếp bằng bút S Pen / chuột / ngón tay">✍️ Bút vẽ</button>
+        <button id="btnInkKeyboard" type="button" title="Chạm lên bản vẽ để gõ ghi chú trực tiếp bằng bàn phím">⌨️ Bàn phím</button>
+      </div>
+      <select id="inkTextSizeSelect" aria-label="Cỡ chữ ghi chú" style="display:none;padding:4px 6px;font-size:11px;">
+        <option value="sm">Cỡ nhỏ</option>
+        <option value="md" selected>Cỡ vừa</option>
+        <option value="lg">Cỡ lớn</option>
+      </select>
+      <span id="inkModeHint" style="font-size:11px;color:#94a3b8;padding:0 4px;">Kéo để viết tay</span>
+    </div>
+
+    <!-- On-Canvas Direct Keyboard Note Editor (default display:none) -->
+    <div id="inlineNoteEditor" role="dialog" aria-label="Gõ ghi chú trực tiếp trên bản vẽ">
+      <div class="inline-note-head">
+        <strong id="inlineNoteTitle">⌨️ Ghi chú trực tiếp</strong>
+        <select id="inlineNoteSize" aria-label="Cỡ chữ" style="padding:2px 6px;font-size:11px;">
+          <option value="sm">Nhỏ</option>
+          <option value="md" selected>Vừa</option>
+          <option value="lg">Lớn</option>
+        </select>
+      </div>
+      <textarea id="inlineNoteInput" rows="2" placeholder="Gõ ghi chú trực tiếp (hỗ trợ nhiều dòng · Ctrl+Enter để đặt)..."></textarea>
+      <div class="inline-note-foot">
+        <button id="btnInlineNoteDel" class="btn-danger" type="button" style="display:none;margin-right:auto;">🗑️ Xóa</button>
+        <button id="btnInlineNoteCancel" type="button">Hủy</button>
+        <button id="btnInlineNoteSave" class="btn-primary" type="button">✓ Đặt chữ</button>
+      </div>
+    </div>
+
     <!-- Selected Region Action Bar (bottom, never covers selected box) -->
     <div id="selectionBar" class="float-action-bar">
       <div class="sel-meta">
@@ -207,6 +239,7 @@
       <div class="panel-toolbar">
         <div class="panel-toolbar-group">
           <button id="btnProgAdd" class="btn-primary" type="button">➕ Thêm hạng mục</button>
+          <button id="btnProgLoadHorizonPlan" type="button" title="Nạp nhanh 15 hạng mục riêng Ncons (BB 30/12 + tháo CP còn lại khu 1-3, 2-3 theo màu tổ đội)">📋 Nạp KH Ncons</button>
           <button id="btnProgSyncLayers" type="button" title="Đồng bộ tự động các lớp màu &amp; diện tích m² từ bản vẽ">🔄 Đồng bộ từ bản vẽ</button>
           <button id="btnProgCopyZalo" type="button">📋 Copy Zalo tiến độ</button>
           <button id="btnProgExportCsv" type="button">⬇️ Xuất CSV</button>
@@ -233,6 +266,7 @@
       <div class="panel-scroll">
         <div class="kpi-strip" id="progKpiStrip"></div>
         <div class="prog-overall-bar" id="progOverallWrap"></div>
+        <div class="labor-eff-card" id="progManpowerWrap"></div>
         <div class="prog-list" id="progList"></div>
       </div>
     </section>
@@ -355,7 +389,7 @@
 <div id="modalSave" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="modalSaveTitle">
   <div class="modal-card">
     <div class="modal-head">
-      <h3 id="modalSaveTitle">💾 Lưu &amp; Mở lại dự án (3 tầng) <small style="color:#38bdf8;font-weight:500;font-size:11px;">v2.0.13</small></h3>
+      <h3 id="modalSaveTitle">💾 Lưu &amp; Mở lại dự án (3 tầng) <small style="color:#38bdf8;font-weight:500;font-size:11px;">v2.0.16</small></h3>
       <button class="modal-close" data-close="modalSave" type="button">✕</button>
     </div>
     <div class="modal-body">
@@ -776,7 +810,7 @@
         <label for="progPctInput">Tiến độ hoàn thành: <strong id="progPctVal">0%</strong></label>
         <input type="range" id="progPctInput" min="0" max="100" step="5" value="0" style="padding:0;">
       </div>
-      <div class="form-grid-2">
+      <div class="form-grid-3">
         <div class="form-row">
           <label for="progStartInput">Ngày bắt đầu</label>
           <input type="date" id="progStartInput">
@@ -784,6 +818,10 @@
         <div class="form-row">
           <label for="progDueInput">Hạn hoàn thành</label>
           <input type="date" id="progDueInput">
+        </div>
+        <div class="form-row">
+          <label for="progEstManDaysInput">Công ĐM ước tính (công)</label>
+          <input type="number" id="progEstManDaysInput" step="0.5" min="0" placeholder="VD: 12">
         </div>
       </div>
       <div class="form-row">
@@ -947,6 +985,6 @@
 <!-- Toast Notification -->
 <div id="toast" role="status" aria-live="polite"></div>
 
-<script src="./app.js?v=2.0.13"></script>
+<script src="./app.js?v=2.0.16"></script>
 </body>
 </html>

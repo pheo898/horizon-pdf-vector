@@ -27,10 +27,12 @@ Chưa có trình duyệt headless / Node.js trong môi trường đóng gói, n�
 | **SPLIT-01** | Tách lớp & xuất PNG | Mở tab `Tách`, đổi `splitPdfOpacity` (`0%`/`35%`/`100%`), đổi `Toàn mặt bằng` <-> `Cận cảnh Khối H2` | Đủ thẻ nền + từng lớp màu; xuất PNG kèm khung ghi chú khi bật checkbox; hatch đồng đều giữa preview `640 px` và ảnh `1800 px` |
 | **PROG-01** | Tab Theo dõi tiến độ thi công | Mở tab `📊 Tiến độ`, bấm `🔄 Đồng bộ từ bản vẽ`, thêm hạng mục mới, đổi trạng thái (`Đang chờ` / `Đang làm` / `Chờ nghiệm thu` / `Đã hoàn thành` / `Tạm dừng`), kéo thanh `%`, lọc KPI, bấm `📋 Copy Zalo tiến độ` và `⬇️ Xuất CSV` | KPI đếm đúng từng trạng thái, đổi `Đã hoàn thành` tự nhảy `100%` & đồng bộ ngược về ghi chú lớp màu liên kết, dữ liệu lưu tách theo `pdfKey` trong `horizon_v2_docs` |
 | **LABOR-01** | Tab Quản lý công nhật, Tăng ca OT & Hiệu suất | Mở tab `👷 Công nhật`, bấm `➕ Chấm công nhật`, nhập `4 thợ × 8h`, đơn giá `550,000 đ`, thêm Tăng ca `4 thợ × 2h` với hệ số tùy chỉnh `1.5×` (hoặc nhập tay `1.75`), KL `55 m²`, định mức `10 m²/công` rồi Lưu | Tự tính `5.00 công thực` (`4.00` thường + `1.00` OT thực), `5.50 công quy lương` (`1.50` công OT), năng suất `11.00 m²/công thực` (`110% · Vượt định mức`), tiền OT `825,000 đ`, tổng chi phí `3,025,000 đ`, đơn giá NC `55,000 đ/m²`, hiển thị badge `🌙 OT`, xuất Zalo & CSV 23 cột |
+| **INK-01** | Viết tay + Nhập bàn phím trực tiếp | Chọn `✍️ Viết tay`, kiểm tra thanh nổi `#inkModeBar`, chuyển sang `⌨️ Bàn phím`, chọn `Cỡ lớn`, chạm bản vẽ để gõ ghi chú 2 dòng bằng `#inlineNoteEditor` rồi bấm `✓ Đặt chữ` (hoặc `Ctrl+Enter`), chạm lại ghi chú để sửa/xóa, chuyển lại `✍️ Bút vẽ` kéo 1 nét tay và xuất PDF Vector | Ghi chú đa dòng hiển thị đúng cỡ chữ trên bản vẽ và trong PDF Vector / HD, không bị dính phím tắt toàn cục khi gõ, chuyển về `✍️ Bút vẽ` vẫn viết S Pen / chuột bình thường |
+| **PROG-02** | Nạp KH Ncons & Tính nhân công theo màu tổ đội | Mở tab `📊 Tiến độ`, bấm `📋 Nạp KH Ncons`, kiểm tra khối `#progManpowerWrap`, đổi tên tổ đội trong ghi chú lớp màu rồi đồng bộ lại | Nạp đủ 15 hạng mục riêng Ncons (đã bổ sung tháo CP phần còn lại khu 1–3 & 2–3), liên kết đúng `layerId` màu tổ đội, tính số thợ cần/ngày theo từng tổ màu (ca 8h & OT 10h) và cảnh báo đỏ các hạng mục gấp |
 
 ## API kiểm thử tự động (`window.__HORIZON_DEBUG__`)
 
-- `version` (`"2.0.13"`)
+- `version` (`"2.0.16"`)
 - `getState()`, `getMetrics()`, `getTransform()`
 - `setTool(tool)`, `zoomFit()`, `zoomH2()`
 - `importProjectObject(obj)`, `encodeBase64Utf8(str)`, `decodeBase64Utf8(code)`

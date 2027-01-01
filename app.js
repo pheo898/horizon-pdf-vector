@@ -91,11 +91,13 @@
       activeLayerId: "purple",
       activePattern: "solid",
       lassoMode: "freehand", // 'freehand' | 'straight' (supports hybrid mixing in same region)
+      inkMode: "pen",        // 'pen' | 'keyboard' (v2.0.14: viết tay hoặc gõ bàn phím trực tiếp)
+      inkTextSize: "md",     // 'sm' | 'md' | 'lg'
       nextRegionSeq: 1,
       layers: createDefaultLayers(),
       regions: [], // { id, name, layerId, pattern, points:[{x,y}] }
       inks: [],    // { id, layerId, color, width, points:[{x,y,p}] }
-      pins: [],    // { id, layerId, x, y, text }
+      pins: [],    // { id, layerId, x, y, text, fontSize }
       progressTasks: [], // { id, name, zone, layerId, team, status, progress, planQty, doneQty, unit, startDate, dueDate, note, updatedAt }
       laborLogs: [],     // { id, date, team, taskId, workName, workers, hoursPerWorker, wagePerDay, qtyDone, unit, normPerManDay, note, updatedAt }
       view: { zoom: 0.25, panX: 0, panY: 0 },
@@ -147,6 +149,7 @@
   let splitRenderNonce = 0;
   let currentTab = "draw";
   let laborSelectedDate = "";
+  let pendingInlineNote = null;
   let cloudCfg = null;
   let cloudPushTimer = null;
   let cloudPollTimer = null;
@@ -1195,18 +1198,23 @@
       }
     }
 
-    // Text Pins
+    // Text Pins (supports multi-line notes & sm/md/lg font sizes — v2.0.14)
     for (const pin of state.pins) {
       const layer = layerMap.get(pin.layerId);
       if (!layer || !layer.visible) continue;
       const s = worldToScreen(pin.x, pin.y);
       const isSel = (selectedType === "pin" && selectedId === pin.id);
-      const w = Math.min(200, Math.max(44, pin.text.length * 6.6 + 16));
+      const box = measurePinBox(pin);
+      let tspans = "";
+      for (let li = 0; li < box.lines.length; li++) {
+        const ty = (-box.h + box.padY + box.fontSize + li * box.lineH).toFixed(1);
+        tspans += '<text x="' + box.padX + '" y="' + ty + '" fill="#fff" font-size="' + box.fontSize + '" font-weight="600" font-family="sans-serif">' + escapeXml(box.lines[li]) + '</text>';
+      }
       html += '<g transform="translate(' + s.x.toFixed(1) + ',' + s.y.toFixed(1) + ')">' +
-        '<rect x="0" y="-22" width="' + w.toFixed(1) + '" height="22" rx="6" fill="' + (isSel ? "#0284c7" : "#0f172a") +
+        '<rect x="0" y="' + (-box.h).toFixed(1) + '" width="' + box.w.toFixed(1) + '" height="' + box.h.toFixed(1) + '" rx="6" fill="' + (isSel ? "#0284c7" : "#0f172a") +
         '" fill-opacity="0.92" stroke="' + layer.color + '" stroke-width="' + (isSel ? 2.5 : 1.5) + '"/>' +
         '<circle cx="0" cy="0" r="4" fill="' + layer.color + '" stroke="#fff" stroke-width="1.2"/>' +
-        '<text x="8" y="-7" fill="#fff" font-size="11" font-weight="600" font-family="sans-serif">' + escapeXml(pin.text.slice(0, 32)) + '</text>' +
+        tspans +
       '</g>';
     }
 
@@ -1515,13 +1523,31 @@
     return null;
   }
 
+  function pinFontMetrics(sizeKey) {
+    if (sizeKey === "sm") return { fontSize: 11, lineH: 15, charW: 6.4, padX: 8, padY: 5 };
+    if (sizeKey === "lg") return { fontSize: 16, lineH: 21, charW: 9.2, padX: 10, padY: 6 };
+    return { fontSize: 13, lineH: 17, charW: 7.4, padX: 9, padY: 5 };
+  }
+
+  function measurePinBox(pin) {
+    const m = pinFontMetrics(pin && pin.fontSize);
+    const rawLines = String((pin && pin.text) || "").split(/\r?\n/).map((ln) => ln.slice(0, 60));
+    const lines = rawLines.length ? rawLines.slice(0, 8) : [""];
+    let maxLen = 4;
+    for (const ln of lines) if (ln.length > maxLen) maxLen = ln.length;
+    const w = Math.min(340, Math.max(52, maxLen * m.charW + m.padX * 2));
+    const h = lines.length * m.lineH + m.padY * 2;
+    return { ...m, lines, w, h };
+  }
+
   function hitTestPin(spt) {
     for (let i = state.pins.length - 1; i >= 0; i--) {
       const pin = state.pins[i];
       const layer = getLayer(pin.layerId);
       if (!layer || !layer.visible) continue;
       const ps = worldToScreen(pin.x, pin.y);
-      if (spt.x >= ps.x - 10 && spt.x <= ps.x + 180 && spt.y >= ps.y - 28 && spt.y <= ps.y + 10) return pin;
+      const box = measurePinBox(pin);
+      if (spt.x >= ps.x - 10 && spt.x <= ps.x + box.w + 10 && spt.y >= ps.y - box.h - 10 && spt.y <= ps.y + 10) return pin;
     }
     return null;
   }
@@ -1597,6 +1623,12 @@
       }
 
       if (currentTool === "ink") {
+        if (state.inkMode === "keyboard") {
+          const existingPin = hitTestPin(spt);
+          if (existingPin) openInlineNoteEditor({ x: existingPin.x, y: existingPin.y }, existingPin);
+          else openInlineNoteEditor(wRaw, null);
+          return;
+        }
         const pVal = (e.pointerType === "pen" && e.pressure > 0) ? e.pressure : 0.5;
         draftPoints = [{ x: wRaw.x, y: wRaw.y, p: pVal }];
         gestureState = { mode: "ink", pointerId: e.pointerId };
@@ -1650,29 +1682,8 @@
 
       if (currentTool === "text") {
         const existingPin = hitTestPin(spt);
-        if (existingPin) {
-          const nv = window.prompt("Sửa nội dung ghi chú (để trống để xóa):", existingPin.text);
-          if (nv !== null) {
-            pushHistory();
-            if (!nv.trim()) state.pins = state.pins.filter((p) => p.id !== existingPin.id);
-            else existingPin.text = nv.trim();
-            renderUiSvg(); markDirty(true);
-          }
-          return;
-        }
-        const txt = window.prompt("Nhập nội dung ghim công trường:");
-        if (txt && txt.trim()) {
-          pushHistory();
-          const pLay = getLayer(state.activeLayerId);
-          if (pLay && !pLay.visible) pLay.visible = true;
-          state.pins.push({
-            id: "pin_" + Date.now(),
-            layerId: state.activeLayerId,
-            x: wRaw.x, y: wRaw.y,
-            text: txt.trim()
-          });
-          renderUiSvg(); renderColorRow(); markDirty(true);
-        }
+        if (existingPin) openInlineNoteEditor({ x: existingPin.x, y: existingPin.y }, existingPin);
+        else openInlineNoteEditor(wRaw, null);
         return;
       }
 
@@ -1989,9 +2000,113 @@
     syncSnapOrthoButtons();
   }
 
+  function setInkMode(mode) {
+    state.inkMode = (mode === "keyboard") ? "keyboard" : "pen";
+    if (state.inkMode === "pen") closeInlineNoteEditor();
+    updateInkBar();
+    markDirty(false);
+    showToast(state.inkMode === "keyboard"
+      ? "⌨️ Nhập bàn phím: chạm lên bản vẽ để gõ ghi chú trực tiếp"
+      : "✍️ Bút viết tay: kéo bút S Pen / chuột để viết trực tiếp");
+  }
+
+  function updateInkBar() {
+    const bar = $("inkModeBar");
+    if (!bar) return;
+    const isInk = (currentTool === "ink");
+    bar.classList.toggle("is-open", isInk);
+    if (!isInk) return;
+    const isKb = (state.inkMode === "keyboard");
+    $("btnInkPen").classList.toggle("btn-primary", !isKb);
+    $("btnInkKeyboard").classList.toggle("btn-primary", isKb);
+    const sel = $("inkTextSizeSelect");
+    if (sel) {
+      sel.style.display = isKb ? "inline-block" : "none";
+      sel.value = state.inkTextSize || "md";
+    }
+    const hint = $("inkModeHint");
+    if (hint) hint.textContent = isKb ? "Chạm bản vẽ để gõ chữ" : "Kéo để viết tay";
+    bar.style.bottom = isTouchCrosshairActive() ? "84px" : "36px";
+  }
+
+  function openInlineNoteEditor(worldPt, existingPin) {
+    const ed = $("inlineNoteEditor");
+    const stage = $("stage");
+    if (!ed || !stage) return;
+    pendingInlineNote = {
+      worldPt: { x: worldPt.x, y: worldPt.y },
+      editPinId: existingPin ? existingPin.id : null
+    };
+    const lay = getLayer(existingPin ? existingPin.layerId : state.activeLayerId);
+    $("inlineNoteTitle").textContent = (existingPin ? "✏️ Sửa ghi chú" : "⌨️ Ghi chú trực tiếp") + (lay ? (" · " + lay.name) : "");
+    const sizeVal = (existingPin && existingPin.fontSize) ? existingPin.fontSize : (state.inkTextSize || "md");
+    $("inlineNoteSize").value = sizeVal;
+    const inp = $("inlineNoteInput");
+    inp.value = existingPin ? String(existingPin.text || "") : "";
+    $("btnInlineNoteDel").style.display = existingPin ? "inline-flex" : "none";
+    $("btnInlineNoteSave").textContent = existingPin ? "✓ Lưu sửa" : "✓ Đặt chữ";
+
+    const spt = worldToScreen(worldPt.x, worldPt.y);
+    const rect = stage.getBoundingClientRect();
+    const edW = Math.min(268, Math.max(200, rect.width - 24));
+    const edH = 152;
+    const left = Math.max(10, Math.min(rect.width - edW - 10, spt.x + 10));
+    const top = Math.max(10, Math.min(rect.height - edH - 56, spt.y - 24));
+    ed.style.left = left.toFixed(0) + "px";
+    ed.style.top = top.toFixed(0) + "px";
+    ed.classList.add("is-open");
+    setTimeout(() => { try { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); } catch (_) {} }, 20);
+  }
+
+  function closeInlineNoteEditor() {
+    const ed = $("inlineNoteEditor");
+    if (ed) ed.classList.remove("is-open");
+    pendingInlineNote = null;
+  }
+
+  function commitInlineNoteEditor() {
+    if (!pendingInlineNote) return;
+    const txt = ($("inlineNoteInput").value || "").trim();
+    const sizeVal = $("inlineNoteSize").value || "md";
+    state.inkTextSize = (sizeVal === "sm" || sizeVal === "lg") ? sizeVal : "md";
+    if ($("inkTextSizeSelect")) $("inkTextSizeSelect").value = state.inkTextSize;
+    if (pendingInlineNote.editPinId) {
+      const pin = state.pins.find((p) => p.id === pendingInlineNote.editPinId);
+      if (pin) {
+        pushHistory();
+        if (!txt) {
+          state.pins = state.pins.filter((p) => p.id !== pin.id);
+          if (selectedType === "pin" && selectedId === pin.id) { selectedId = null; selectedType = null; }
+          showToast("Đã xóa ghi chú");
+        } else {
+          pin.text = txt;
+          pin.fontSize = state.inkTextSize;
+          showToast("Đã cập nhật ghi chú");
+        }
+        updateSelectionBar(); renderUiSvg(); renderColorRow(); markDirty(true);
+      }
+    } else if (txt) {
+      pushHistory();
+      const pLay = getLayer(state.activeLayerId);
+      if (pLay && !pLay.visible) pLay.visible = true;
+      state.pins.push({
+        id: "pin_" + Date.now(),
+        layerId: state.activeLayerId,
+        x: pendingInlineNote.worldPt.x,
+        y: pendingInlineNote.worldPt.y,
+        text: txt,
+        fontSize: state.inkTextSize
+      });
+      renderUiSvg(); renderColorRow(); markDirty(true);
+      showToast("Đã đặt ghi chú trực tiếp trên bản vẽ");
+    }
+    closeInlineNoteEditor();
+  }
+
   function setTool(tool) {
     currentTool = tool;
     clearDraft();
+    closeInlineNoteEditor();
     if (tool !== "edit") { selectedId = null; selectedType = null; }
     document.querySelectorAll(".tool-btn").forEach((b) => {
       b.classList.toggle("is-active", b.dataset.tool === tool);
@@ -2004,6 +2119,7 @@
     updateSelectionBar();
     updatePolyBar();
     updateLassoBar();
+    updateInkBar();
     updateCrosshairUi();
     updateUndoRedoBtns();
     renderUiSvg();
@@ -2601,9 +2717,15 @@
     out.view = hasValidView
       ? { zoom: Math.max(0.08, Math.min(8, obj.view.zoom)), panX: obj.view.panX, panY: obj.view.panY }
       : { ...createInitialState().view };
+    out.inkMode = (obj.inkMode === "keyboard") ? "keyboard" : "pen";
+    out.inkTextSize = (obj.inkTextSize === "sm" || obj.inkTextSize === "lg") ? obj.inkTextSize : "md";
     out.regions = Array.isArray(obj.regions) ? obj.regions.filter((r) => r && Array.isArray(r.points) && r.points.length >= 3) : [];
     out.inks = Array.isArray(obj.inks) ? obj.inks.filter((k) => k && Array.isArray(k.points) && k.points.length >= 2) : [];
-    out.pins = Array.isArray(obj.pins) ? obj.pins.filter((p) => p && typeof p.x === "number" && typeof p.y === "number").map((p) => ({ ...p, text: String(p.text || "") })) : [];
+    out.pins = Array.isArray(obj.pins) ? obj.pins.filter((p) => p && typeof p.x === "number" && typeof p.y === "number").map((p) => ({
+      ...p,
+      text: String(p.text || ""),
+      fontSize: (p.fontSize === "sm" || p.fontSize === "lg") ? p.fontSize : "md"
+    })) : [];
     out.progressTasks = Array.isArray(obj.progressTasks) ? obj.progressTasks.filter((t) => t && typeof t === "object").map((t, idx) => ({
       id: t.id ? String(t.id) : ("pt_" + Date.now() + "_" + idx),
       name: String(t.name || "").trim() || ("Hạng mục " + (idx + 1)),
@@ -2615,6 +2737,7 @@
       planQty: Math.max(0, Number(t.planQty) || 0),
       doneQty: Math.max(0, Number(t.doneQty) || 0),
       unit: String(t.unit || "m²"),
+      estManDays: Math.max(0, Number(t.estManDays) || 0),
       startDate: String(t.startDate || ""),
       dueDate: String(t.dueDate || ""),
       note: String(t.note || ""),
@@ -3375,16 +3498,19 @@
     }
 
     // Text Pins
-    const pinPx = Math.max(10, Math.round(targetW * 0.009));
-    const pinWorld = pinPx / scale;
-    ctx.font = "bold " + pinWorld.toFixed(2) + "px sans-serif";
+    const basePinPx = Math.max(10, Math.round(targetW * 0.009));
     for (const pin of state.pins) {
       const l = includedMap.get(pin.layerId);
       if (!l) continue;
-      const txt = String(pin.text || "").slice(0, 40);
-      const tw = ctx.measureText(txt).width;
+      const sizeMul = pin.fontSize === "lg" ? 1.32 : (pin.fontSize === "sm" ? 0.85 : 1.0);
+      const pinWorld = (basePinPx * sizeMul) / scale;
+      ctx.font = "bold " + pinWorld.toFixed(2) + "px sans-serif";
+      const lines = String(pin.text || "").split(/\r?\n/).map((ln) => ln.slice(0, 60)).slice(0, 8);
+      let tw = pinWorld * 3;
+      for (const ln of lines) tw = Math.max(tw, ctx.measureText(ln).width);
       const pad = pinWorld * 0.45;
-      const bh = pinWorld * 1.6;
+      const lineH = pinWorld * 1.35;
+      const bh = lines.length * lineH + pad * 1.5;
       ctx.fillStyle = "rgba(15,23,42,0.9)";
       ctx.fillRect(pin.x, pin.y - bh, tw + pad * 2, bh);
       ctx.strokeStyle = l.color;
@@ -3393,7 +3519,9 @@
       ctx.fillStyle = l.color;
       ctx.beginPath(); ctx.arc(pin.x, pin.y, 4 / scale, 0, Math.PI * 2); ctx.fill();
       ctx.fillStyle = "#ffffff";
-      ctx.fillText(txt, pin.x + pad, pin.y - bh * 0.3);
+      for (let li = 0; li < lines.length; li++) {
+        ctx.fillText(lines[li], pin.x + pad, pin.y - bh + pad * 0.75 + pinWorld + li * lineH);
+      }
     }
 
     ctx.restore();
@@ -3653,17 +3781,21 @@
     return dataUrlToUint8Array(cv.toDataURL("image/png"));
   }
 
-  function renderTextBadgePng(text, borderColor, bgRgba) {
+  function renderTextBadgePng(text, borderColor, bgRgba, fontSizeKey) {
     const scale = 3;
-    const fontPx = 11 * scale;
+    const baseCss = fontSizeKey === "lg" ? 15 : (fontSizeKey === "sm" ? 10 : 12);
+    const fontPx = baseCss * scale;
     const padX = 7 * scale;
-    const h = 21 * scale;
+    const padY = 5 * scale;
+    const lineH = Math.round(fontPx * 1.32);
+    const lines = String(text || "").split(/\r?\n/).map((ln) => ln.slice(0, 60)).slice(0, 8);
     const cv = document.createElement("canvas");
     const mctx = cv.getContext("2d");
     mctx.font = "bold " + fontPx + "px sans-serif";
-    const tw = Math.ceil(mctx.measureText(text).width);
+    let tw = 36 * scale;
+    for (const ln of lines) tw = Math.max(tw, Math.ceil(mctx.measureText(ln).width));
     cv.width = Math.max(40 * scale, tw + padX * 2);
-    cv.height = h;
+    cv.height = Math.max(21 * scale, lines.length * lineH + padY * 2);
     const ctx = cv.getContext("2d");
     ctx.fillStyle = bgRgba || "rgba(15,23,42,0.88)";
     ctx.fillRect(0, 0, cv.width, cv.height);
@@ -3673,7 +3805,9 @@
     ctx.fillStyle = "#ffffff";
     ctx.font = "bold " + fontPx + "px sans-serif";
     ctx.textBaseline = "middle";
-    ctx.fillText(text, padX, cv.height * 0.52);
+    for (let li = 0; li < lines.length; li++) {
+      ctx.fillText(lines[li], padX, padY + lineH * (li + 0.52));
+    }
     return {
       pngBytes: dataUrlToUint8Array(cv.toDataURL("image/png")),
       cssW: cv.width / scale,
@@ -3903,7 +4037,7 @@
       if (!l) continue;
       if (pin.x < crop.x || pin.x > crop.x + crop.w || pin.y < crop.y || pin.y > crop.y + crop.h) continue;
       const pOut = worldToOut(pin);
-      const badge = renderTextBadgePng(String(pin.text || "").slice(0, 40), l.color, "rgba(15,23,42,0.92)");
+      const badge = renderTextBadgePng(String(pin.text || ""), l.color, "rgba(15,23,42,0.92)", pin.fontSize);
       const img = await outDoc.embedPng(badge.pngBytes);
       const bw = badge.cssW * uiScale;
       const bh = badge.cssH * uiScale;
@@ -4312,6 +4446,7 @@
   }
 
   function switchTab(tab) {
+    closeInlineNoteEditor();
     const valid = (tab === "split" || tab === "progress" || tab === "labor") ? tab : "draw";
     currentTab = valid;
     const isDraw = valid === "draw";
@@ -4503,6 +4638,145 @@
     renderLegend();
   }
 
+  // Preset 15 Ncons-only work items (v2.0.16): BB 30/12 + remaining formwork stripping for Khu 1-3 & 2-3, linked to crew color layers
+  const HORIZON_BB3012_TASKS = [
+    { id: "hz_nc_01", layerId: "red", name: "Vách W250 bể sâu (X1–X4): Khoan cấy thép, lắp dựng thép & đổ bê tông", zone: "Bể sâu · Trục X1–X4", team: "Ncons · Tổ kết cấu/thép", status: "Đang làm", progress: 30, planQty: 1, doneQty: 0.3, unit: "cấu kiện", estManDays: 12, startDate: "2026-12-31", dueDate: "2027-01-01", note: "Mục 1.1 BB 30/12 — KHẨN: Hạn chót hết ngày 01/01/2027 (phần Ncons)" },
+    { id: "hz_nc_02", layerId: "purple", name: "Bể ① (Khu 1–3): Tháo dỡ cốp pha phần còn lại + cắt ty, vệ sinh bàn giao Phú Xuân", zone: "Khu 1–3 · Bể ①", team: "Tổ màu Tím (Ncons)", status: "Đang làm", progress: 55, planQty: 1, doneQty: 0.55, unit: "bộ", estManDays: 16, startDate: "2026-12-28", dueDate: "2026-12-29", note: "Mới tháo CP 1 phần — chốt tháo CP còn lại + vệ sinh, nghiệm thu bàn giao gấp" },
+    { id: "hz_nc_03", layerId: "yellow", name: "Bể ② (Khu 2–3): Tháo dỡ cốp pha phần còn lại + cắt ty, vệ sinh bàn giao Phú Xuân", zone: "Khu 2–3 · Bể ②", team: "Tổ màu Vàng (Ncons)", status: "Đang làm", progress: 50, planQty: 1, doneQty: 0.5, unit: "bộ", estManDays: 18, startDate: "2026-12-29", dueDate: "2026-12-31", note: "Mới tháo CP 1 phần — chốt tháo CP còn lại + vệ sinh, nghiệm thu bàn giao gấp" },
+    { id: "hz_nc_04", layerId: "green", name: "Bể ③ (Khu 1–3 / 2–3): Tháo dỡ cốp pha phần còn lại + nắn thép, defect BT, vệ sinh", zone: "Khu 1–3 / 2–3 · Bể ③", team: "Tổ màu Xanh lá (Ncons)", status: "Đang làm", progress: 35, planQty: 1, doneQty: 0.35, unit: "bộ", estManDays: 22, startDate: "2027-01-01", dueDate: "2027-01-03", note: "Mới tháo CP 1 phần — hoàn thành tháo CP + vệ sinh bàn giao hết 03/01/2027" },
+    { id: "hz_nc_05", layerId: "orange", name: "Bể ④: Hoàn thiện, tháo dỡ CP (nếu còn), vệ sinh bàn giao mặt bằng", zone: "Móng tổng thể · Bể ④", team: "Tổ màu Cam (Ncons)", status: "Đang chờ", progress: 0, planQty: 1, doneQty: 0, unit: "bộ", estManDays: 20, startDate: "2027-01-02", dueDate: "2027-01-10", note: "Ghi chú BV 28/12 — Hạn chót Ncons bàn giao hết 10/01/2027" },
+    { id: "hz_nc_06", layerId: "blue", name: "Bể ⑤: Đợi nén KQ bê tông → tháo cốp pha, cắt ty, vệ sinh bàn giao", zone: "Móng tổng thể · Bể ⑤", team: "Tổ màu Xanh dương (Ncons)", status: "Đang chờ", progress: 0, planQty: 1, doneQty: 0, unit: "bộ", estManDays: 18, startDate: "2027-01-04", dueDate: "2027-01-15", note: "Ghi chú BV 28/12 — Chờ KQ nén mẫu đạt mới tháo CP, cắt ty & vệ sinh" },
+    { id: "hz_nc_07", layerId: "", name: "Tháo dỡ ván khuôn còn lại (Hố H1, H2, Hố thu, Hố pit thang máy, thép hộp chân vách hầm)", zone: "H1, H2, Hố thu, Hố pit, Vách hầm", team: "Ncons · Tổ cốp pha", status: "Đang làm", progress: 15, planQty: 1, doneQty: 0.15, unit: "bộ", estManDays: 36, startDate: "2027-01-02", dueDate: "2027-01-12", note: "Mục 2a BB 30/12 — Tháo gọn cuốn chiếu để mở mặt bằng cắt gờ & đục tẩy" },
+    { id: "hz_nc_08", layerId: "", name: "Nắn chỉnh, vệ sinh thép cột/vách chờ & lập biện pháp khoan cấy thép cháy nặng", zone: "Toàn mặt bằng móng (phần Ncons)", team: "Ncons · Tổ cốt thép", status: "Đang chờ", progress: 0, planQty: 1, doneQty: 0, unit: "bộ", estManDays: 24, startDate: "2027-01-02", dueDate: "2027-01-13", note: "Mục 2b BB 30/12 — Cột/vách cháy nặng trình biện pháp khoan cấy trước 04/01" },
+    { id: "hz_nc_09", layerId: "", name: "Cắt gờ bê tông các hố H1, H2", zone: "Hố H1, H2", team: "Ncons · Tổ cắt/đục BT", status: "Đang chờ", progress: 0, planQty: 1, doneQty: 0, unit: "bộ", estManDays: 12, startDate: "2027-01-03", dueDate: "2027-01-12", note: "Mục 2c BB 30/12 — Triển khai ngay sau khi tháo cốp pha H1, H2" },
+    { id: "hz_nc_10", layerId: "", name: "Đục, tẩy bê tông chân vách, cột, mặt nền (phần Ncons)", zone: "Toàn mặt bằng móng (phần Ncons)", team: "Ncons · Tổ cắt/đục BT", status: "Đang làm", progress: 10, planQty: 1, doneQty: 0.1, unit: "bộ", estManDays: 20, startDate: "2027-01-02", dueDate: "2027-01-13", note: "Mục 2c BB 30/12 — Cuốn chiếu theo từng bể bàn giao" },
+    { id: "hz_nc_11", layerId: "", name: "Mài ráp lại mạch ngừng bê tông", zone: "Các tuyến mạch ngừng (phần Ncons)", team: "Ncons · Tổ hoàn thiện BT", status: "Đang chờ", progress: 0, planQty: 1, doneQty: 0, unit: "bộ", estManDays: 14, startDate: "2027-01-03", dueDate: "2027-01-13", note: "Mục 2c BB 30/12 — Mài sạch, ráp phẳng mạch ngừng" },
+    { id: "hz_nc_12", layerId: "", name: "Xử lý nứt dọc mặt bê tông mạch ngừng (lập biện pháp thống nhất + thi công)", zone: "Tuyến mạch ngừng nứt dọc", team: "Ncons · Tổ hoàn thiện BT", status: "Đang chờ", progress: 0, planQty: 1, doneQty: 0, unit: "bộ", estManDays: 10, startDate: "2027-01-03", dueDate: "2027-01-14", note: "Mục 2c BB 30/12 — Thống nhất biện pháp với Phú Xuân trước 04/01" },
+    { id: "hz_nc_13", layerId: "purple", name: "Lỗ mở biện pháp — Bể 1 (Trục X9–X14): Thép + VK + Đổ BT + Tháo dỡ + Dọn dẹp", zone: "Bể 1 · Trục X9–X14", team: "Tổ màu Tím (Ncons)", status: "Đang chờ", progress: 0, planQty: 1, doneQty: 0, unit: "bộ", estManDays: 18, startDate: "2027-01-03", dueDate: "2027-01-15", note: "Mục 2d BB 30/12 — Đổ BT chậm nhất 10/01 để tháo dỡ xong trước 15/01" },
+    { id: "hz_nc_14", layerId: "red", name: "Lỗ mở biện pháp — Bể chân cẩu CT5: Thép + VK + Đổ BT + Tháo dỡ + Dọn dẹp", zone: "Bể chân cẩu CT5", team: "Tổ màu Đỏ (Ncons)", status: "Đang chờ", progress: 0, planQty: 1, doneQty: 0, unit: "bộ", estManDays: 16, startDate: "2027-01-03", dueDate: "2027-01-15", note: "Mục 2d BB 30/12 — Đổ BT chậm nhất 10/01 để tháo dỡ xong trước 15/01" },
+    { id: "hz_nc_15", layerId: "", name: "Xử lý Defect sàn bê tông (phần Ncons — sau khi trắc đạc bắn khoanh vùng)", zone: "Sàn bê tông tổng thể (phần Ncons)", team: "Ncons · Tổ hoàn thiện BT", status: "Đang chờ", progress: 0, planQty: 1, doneQty: 0, unit: "bộ", estManDays: 18, startDate: "2027-01-05", dueDate: "2027-01-15", note: "Mục 2e BB 30/12 — Cập nhật KL & công thực sau khi trắc đạc khoanh vùng" }
+  ];
+
+  function resolvePresetTeamName(item) {
+    if (item.layerId) {
+      const l = getLayer(item.layerId);
+      if (l && l.note && l.note.team && l.note.team.trim()) return l.note.team.trim();
+    }
+    return item.team;
+  }
+
+  function loadHorizonMeetingPlan() {
+    if (!Array.isArray(state.progressTasks)) state.progressTasks = [];
+    state.progressTasks = state.progressTasks.filter((t) => !(t.id && t.id.startsWith("hz_bb_")));
+    const existingIds = new Set(state.progressTasks.map((t) => t.id));
+    let added = 0;
+    for (const item of HORIZON_BB3012_TASKS) {
+      if (!existingIds.has(item.id)) {
+        state.progressTasks.push({ ...item, team: resolvePresetTeamName(item), updatedAt: Date.now() });
+        added++;
+      }
+    }
+    if (added === 0) {
+      if (window.confirm("15 hạng mục riêng Ncons đã có trong danh sách. Bạn có muốn đồng bộ lại tên tổ đội theo màu bản vẽ & công định mức chuẩn?")) {
+        const byId = new Map(HORIZON_BB3012_TASKS.map((x) => [x.id, x]));
+        state.progressTasks = state.progressTasks.map((t) => byId.has(t.id) ? { ...byId.get(t.id), team: resolvePresetTeamName(byId.get(t.id)), updatedAt: Date.now() } : t);
+        markDirty(true);
+        renderProgressView();
+        showToast("Đã đồng bộ lại 15 hạng mục Kế hoạch Ncons!");
+      }
+      return;
+    }
+    if ($("progSortSelect")) $("progSortSelect").value = "due";
+    markDirty(true);
+    renderProgressView();
+    showToast("Đã nạp " + added + " hạng mục riêng Ncons (gắn màu tổ đội & tháo CP khu 1-3, 2-3)!");
+  }
+
+  function isoDaysDiff(fromIso, toIso) {
+    if (!fromIso || !toIso) return null;
+    const a = new Date(fromIso + "T00:00:00");
+    const b = new Date(toIso + "T00:00:00");
+    if (isNaN(a.getTime()) || isNaN(b.getTime())) return null;
+    return Math.round((b.getTime() - a.getTime()) / 86400000);
+  }
+
+  function computeTaskManpower(t, todayIso) {
+    const st = normalizeProgressStatus(t.status);
+    const est = Math.max(0, Number(t.estManDays) || 0);
+    const pct = Math.max(0, Math.min(100, Number(t.progress) || 0));
+    if (st === "Đã hoàn thành" || est <= 0) {
+      return { remManDays: 0, daysLeft: 0, workers8h: 0, workers10h: 0, isOverdue: false, isToday: false };
+    }
+    const remManDays = Number((est * (1 - pct / 100)).toFixed(1));
+    const diff = isoDaysDiff(todayIso, t.dueDate);
+    const isOverdue = diff !== null && diff < 0;
+    const isToday = diff === 0;
+    const daysLeft = diff === null ? 7 : Math.max(1, diff + 1);
+    const workers8h = Math.ceil(remManDays / daysLeft);
+    const workers10h = Math.ceil(remManDays / (daysLeft * 1.25));
+    return { remManDays, daysLeft, workers8h, workers10h, isOverdue, isToday };
+  }
+
+  function renderProgressManpower(tasks, todayIso) {
+    const wrap = $("progManpowerWrap");
+    if (!wrap) return;
+    const active = (tasks || []).filter((t) => normalizeProgressStatus(t.status) !== "Đã hoàn thành" && Number(t.estManDays) > 0);
+    if (active.length === 0) {
+      wrap.innerHTML =
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">' +
+          '<strong style="font-size:12.5px;color:#e2e8f0;">👷 Dự trù nhân công Ncons theo tổ đội &amp; màu bản vẽ</strong>' +
+          '<span style="font-size:11.5px;color:#94a3b8;">Bấm <b>📋 Nạp KH Ncons</b> hoặc nhập <b>Công ĐM ước tính</b> để tự động tính số thợ cần mỗi ngày theo từng tổ màu.</span>' +
+        '</div>';
+      return;
+    }
+
+    const crewMap = new Map();
+    const urgentLines = [];
+    let totalRem = 0;
+    let totalDaily8 = 0;
+
+    for (const t of active) {
+      const mp = computeTaskManpower(t, todayIso);
+      totalRem += mp.remManDays;
+      totalDaily8 += mp.workers8h;
+      const layer = t.layerId ? getLayer(t.layerId) : null;
+      const key = layer ? ("layer:" + layer.id) : ("team:" + (t.team || "Chưa phân tổ"));
+      const label = layer
+        ? (((layer.note && layer.note.team) ? layer.note.team : (t.team || ("Tổ màu " + layer.name))) + " [" + layer.name + "]")
+        : (t.team || "Chưa phân tổ");
+      const color = layer ? layer.color : "#38bdf8";
+      if (!crewMap.has(key)) crewMap.set(key, { label, color, rem: 0, w8: 0, cnt: 0, isLayer: !!layer });
+      const g = crewMap.get(key);
+      g.rem += mp.remManDays;
+      g.w8 += mp.workers8h;
+      g.cnt++;
+
+      if (mp.isOverdue || mp.isToday || mp.daysLeft <= 3) {
+        const tag = mp.isOverdue ? "QUÁ HẠN" : (mp.isToday ? "HẠN HÔM NAY" : ("Còn " + mp.daysLeft + " ngày"));
+        urgentLines.push("• <b>" + escapeHtml(t.name) + "</b> (" + escapeHtml(t.team || "Chưa gán") + ") — <b>" + tag + "</b>: còn " + mp.remManDays + " công → cần <b>" + mp.workers8h + " thợ</b> (8h) hoặc <b>" + mp.workers10h + " thợ</b> (OT 10h)");
+      }
+    }
+
+    const crews = Array.from(crewMap.values()).sort((a, b) => (b.isLayer - a.isLayer) || (b.w8 - a.w8));
+    const totalDaily10 = Math.ceil(totalDaily8 / 1.25);
+
+    wrap.innerHTML =
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">' +
+        '<strong style="font-size:12.5px;color:#f8fafc;">👷 Nhu cầu nhân công Ncons theo Tổ đội / Màu bản vẽ (từ ' + formatViDate(todayIso) + ')</strong>' +
+        '<span style="font-size:11.5px;color:#38bdf8;">Tổng còn: <b>' + totalRem.toFixed(1) + ' công</b> · Tổng đỉnh: <b>' + totalDaily8 + ' thợ/ngày</b> (ca 8h) hoặc <b>' + totalDaily10 + ' thợ</b> (OT 10h)</span>' +
+      '</div>' +
+      '<div class="mp-grid">' +
+        crews.map((c) =>
+          '<div class="mp-box" style="border-left:3px solid ' + escapeHtml(c.color) + ';">' +
+            '<div class="mp-box-head"><span><span class="swatch-dot" style="display:inline-block;width:8px;height:8px;margin-right:5px;vertical-align:middle;background:' + escapeHtml(c.color) + ';"></span>' + escapeHtml(c.label) + '</span><span style="color:#94a3b8;">' + c.cnt + ' mục</span></div>' +
+            '<div class="mp-box-num" style="color:' + escapeHtml(c.color) + ';">' + c.w8 + ' thợ/ngày</div>' +
+            '<div class="mp-box-sub">Còn ' + c.rem.toFixed(1) + ' công · Ca 10h OT: ~' + Math.ceil(c.w8 / 1.25) + ' thợ</div>' +
+          '</div>'
+        ).join("") +
+      '</div>' +
+      (urgentLines.length ? '<div class="mp-urgent-strip"><strong>🚨 Hạng mục Ncons cần ưu tiên gấp (≤ 3 ngày / quá hạn):</strong><br>' + urgentLines.slice(0, 6).join("<br>") + '</div>' : "");
+  }
+
   function renderProgressView() {
     const kpiBox = $("progKpiStrip");
     const overallBox = $("progOverallWrap");
@@ -4550,6 +4824,7 @@
         '</div>' +
         '<div class="prog-track"><div class="prog-fill" style="width:' + summary.avgProgress + '%;background:' + fillColor + ';"></div></div>';
     }
+    renderProgressManpower(state.progressTasks, today);
 
     let items = state.progressTasks.slice();
     if (activeFilter !== "all") {
@@ -4593,6 +4868,7 @@
       const layer = t.layerId ? getLayer(t.layerId) : null;
       const borderCol = layer ? layer.color : meta.border;
       const isOverdue = !!(t.dueDate && t.dueDate < today && normSt !== "Đã hoàn thành");
+      const mp = computeTaskManpower(t, today);
       const pct = Math.max(0, Math.min(100, Math.round(Number(t.progress) || 0)));
       const qtyText = (t.planQty > 0 || t.doneQty > 0)
         ? (formatNum(t.doneQty) + (t.planQty > 0 ? (" / " + formatNum(t.planQty)) : "") + " " + escapeHtml(t.unit || "m²"))
@@ -4601,6 +4877,9 @@
         ? '<span class="doc-badge" style="border-color:' + escapeHtml(layer.color) + ';background:rgba(15,23,42,0.7);color:#f8fafc;">' +
             '<span class="swatch-dot" style="display:inline-block;width:8px;height:8px;margin-right:4px;vertical-align:middle;background:' + escapeHtml(layer.color) + ';"></span>' +
             escapeHtml(layer.name) + '</span>'
+        : "";
+      const mpBadge = mp.remManDays > 0
+        ? '<span class="mp-badge' + ((mp.isOverdue || mp.isToday || mp.daysLeft <= 2) ? ' is-urgent' : '') + '">👥 Cần ' + mp.workers8h + ' thợ/ngày (còn ' + mp.remManDays + ' công · ' + mp.daysLeft + ' ngày)</span>'
         : "";
       return '<div class="prog-card" style="border-left-color:' + escapeHtml(borderCol) + ';">' +
         '<div class="prog-card-top">' +
@@ -4612,7 +4891,8 @@
           (t.team ? '<span>👷 ' + escapeHtml(t.team) + '</span>' : "") +
           '<span>📐 KL: <strong>' + qtyText + '</strong></span>' +
           (t.startDate ? '<span>🗓️ BĐ: ' + formatViDate(t.startDate) + '</span>' : "") +
-          (t.dueDate ? '<span class="' + (isOverdue ? "due-overdue" : "") + '">⏰ Hạn: ' + formatViDate(t.dueDate) + (isOverdue ? " (Quá hạn)" : "") + '</span>' : "") +
+          (t.dueDate ? '<span class="' + (isOverdue ? "due-overdue" : "") + '">⏰ Hạn: ' + formatViDate(t.dueDate) + (isOverdue ? " (Quá hạn)" : (mp.isToday ? " (HÔM NAY)" : "")) + '</span>' : "") +
+          mpBadge +
         '</div>' +
         '<div class="prog-card-controls">' +
           '<select data-prog-st="' + escapeHtml(t.id) + '" aria-label="Đổi trạng thái" style="padding:4px 7px;font-size:12px;">' +
@@ -4730,6 +5010,7 @@
     $("progPctVal").textContent = pct + "%";
     $("progStartInput").value = existing ? (existing.startDate || "") : todayIsoDate();
     $("progDueInput").value = existing ? (existing.dueDate || "") : "";
+    if ($("progEstManDaysInput")) $("progEstManDaysInput").value = existing && existing.estManDays ? existing.estManDays : "";
     $("progNoteInput").value = existing ? (existing.note || "") : "";
     openModal("modalProgressItem");
   }
@@ -4760,6 +5041,7 @@
       planQty,
       doneQty,
       unit: $("progUnitInput").value || "m²",
+      estManDays: Math.max(0, parseFloat(($("progEstManDaysInput") && $("progEstManDaysInput").value) || "0") || 0),
       startDate: $("progStartInput").value || "",
       dueDate: $("progDueInput").value || "",
       note: ($("progNoteInput").value || "").trim(),
@@ -4790,20 +5072,24 @@
       if (list.length === 0) continue;
       lines.push(statusMeta(st).label.toUpperCase() + " (" + list.length + "):");
       for (const t of list) {
+        const mp = computeTaskManpower(t, todayIsoDate());
         const qty = (t.planQty > 0 || t.doneQty > 0) ? (" | KL: " + formatNum(t.doneQty) + (t.planQty > 0 ? ("/" + formatNum(t.planQty)) : "") + " " + t.unit) : "";
-        lines.push("  • " + t.name + " — " + (t.progress || 0) + "%" + qty + (t.team ? (" (" + t.team + ")") : "") + (t.note ? (" — " + t.note) : ""));
+        const mpTxt = mp.remManDays > 0 ? (" | Cần " + mp.workers8h + " thợ/ngày (còn " + mp.remManDays + " công)") : "";
+        lines.push("  • " + t.name + " — " + (t.progress || 0) + "%" + qty + mpTxt + (t.team ? (" (" + t.team + ")") : "") + (t.dueDate ? (" · Hạn " + formatViDate(t.dueDate)) : "") + (t.note ? (" — " + t.note) : ""));
       }
     }
     return lines.join("\n");
   }
 
   function exportProgressCsv() {
-    const header = ["Hạng mục", "Khu vực", "Tổ đội", "Trạng thái", "Tiến độ (%)", "KL kế hoạch", "KL đã làm", "Đơn vị", "Ngày bắt đầu", "Hạn hoàn thành", "Ghi chú"];
-    const rows = (state.progressTasks || []).map((t) => [
-      t.name, t.zone, t.team, normalizeProgressStatus(t.status), t.progress || 0, t.planQty || 0, t.doneQty || 0, t.unit || "m²", t.startDate || "", t.dueDate || "", t.note || ""
-    ]);
+    const today = todayIsoDate();
+    const header = ["Hạng mục", "Khu vực", "Tổ đội", "Trạng thái", "Tiến độ (%)", "KL kế hoạch", "KL đã làm", "Đơn vị", "Công ĐM ước tính", "Công còn lại", "Thợ cần/ngày (8h)", "Ngày bắt đầu", "Hạn hoàn thành", "Ghi chú"];
+    const rows = (state.progressTasks || []).map((t) => {
+      const mp = computeTaskManpower(t, today);
+      return [t.name, t.zone, t.team, normalizeProgressStatus(t.status), t.progress || 0, t.planQty || 0, t.doneQty || 0, t.unit || "m²", t.estManDays || 0, mp.remManDays, mp.workers8h, t.startDate || "", t.dueDate || "", t.note || ""];
+    });
     const csv = [header].concat(rows).map((r) => r.map(csvEscape).join(",")).join("\r\n");
-    downloadCsvText(csv, "horizon_tien_do_" + todayIsoDate() + ".csv");
+    downloadCsvText(csv, "horizon_tien_do_" + today + ".csv");
   }
 
   // --- Daily Labor Management & Efficiency Evaluation (TT 12/2021/TT-BXD Basic Norms + Custom OT) ---
@@ -5973,6 +6259,7 @@
 
     // Progress Tab controls
     if ($("btnProgAdd")) $("btnProgAdd").addEventListener("click", () => openProgressModal(null));
+    if ($("btnProgLoadHorizonPlan")) $("btnProgLoadHorizonPlan").addEventListener("click", loadHorizonMeetingPlan);
     if ($("btnProgSyncLayers")) $("btnProgSyncLayers").addEventListener("click", () => syncLayersToProgressTasks(false));
     if ($("btnProgCopyZalo")) $("btnProgCopyZalo").addEventListener("click", async () => {
       const txt = buildProgressZaloSummary();
@@ -6273,6 +6560,30 @@
     $("btnLassoSnap").addEventListener("click", toggleSnap);
     $("btnLassoOrtho").addEventListener("click", toggleOrtho);
     $("btnLassoFinish").addEventListener("click", finishPolygon);
+
+    // Ink / Direct Keyboard Note bar & inline editor (v2.0.14)
+    if ($("btnInkPen")) $("btnInkPen").addEventListener("click", () => setInkMode("pen"));
+    if ($("btnInkKeyboard")) $("btnInkKeyboard").addEventListener("click", () => setInkMode("keyboard"));
+    if ($("inkTextSizeSelect")) $("inkTextSizeSelect").addEventListener("change", (e) => {
+      state.inkTextSize = (e.target.value === "sm" || e.target.value === "lg") ? e.target.value : "md";
+      markDirty(false);
+    });
+    if ($("inlineNoteSize")) $("inlineNoteSize").addEventListener("change", (e) => {
+      state.inkTextSize = (e.target.value === "sm" || e.target.value === "lg") ? e.target.value : "md";
+      if ($("inkTextSizeSelect")) $("inkTextSizeSelect").value = state.inkTextSize;
+    });
+    if ($("btnInlineNoteSave")) $("btnInlineNoteSave").addEventListener("click", commitInlineNoteEditor);
+    if ($("btnInlineNoteCancel")) $("btnInlineNoteCancel").addEventListener("click", closeInlineNoteEditor);
+    if ($("btnInlineNoteDel")) $("btnInlineNoteDel").addEventListener("click", () => {
+      if (!pendingInlineNote || !pendingInlineNote.editPinId) { closeInlineNoteEditor(); return; }
+      $("inlineNoteInput").value = "";
+      commitInlineNoteEditor();
+    });
+    if ($("inlineNoteInput")) $("inlineNoteInput").addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); commitInlineNoteEditor(); }
+      else if (e.key === "Escape") { e.preventDefault(); closeInlineNoteEditor(); }
+    });
     $("btnLassoBack").addEventListener("click", doUndo);
     $("btnLassoCancel").addEventListener("click", () => {
       clearDraft(); updateLassoBar(); renderUiSvg(); updateUndoRedoBtns();
@@ -6312,10 +6623,7 @@
         }
       } else if (selectedType === "pin") {
         const pin = state.pins.find((p) => p.id === selectedId);
-        if (pin) {
-          const n = window.prompt("Sửa nội dung ghim:", pin.text);
-          if (n && n.trim()) { pushHistory(); pin.text = n.trim(); updateSelectionBar(); renderUiSvg(); markDirty(true); }
-        }
+        if (pin) openInlineNoteEditor({ x: pin.x, y: pin.y }, pin);
       }
     });
     $("btnSelDup").addEventListener("click", () => {
@@ -6638,9 +6946,9 @@
         return;
       }
       if (e.key === "Escape") {
-        clearDraft(); selectedId = null; selectedType = null;
+        clearDraft(); closeInlineNoteEditor(); selectedId = null; selectedType = null;
         document.querySelectorAll(".modal-overlay.is-open").forEach((m) => m.classList.remove("is-open"));
-        updatePolyBar(); updateLassoBar(); updateSelectionBar(); updateUndoRedoBtns(); renderUiSvg(); return;
+        updatePolyBar(); updateLassoBar(); updateInkBar(); updateSelectionBar(); updateUndoRedoBtns(); renderUiSvg(); return;
       }
       if (e.key === "Enter" && (currentTool === "polygon" || currentTool === "lasso") && draftPoints.length >= 3) { finishPolygon(); return; }
       const keyMap = { v: "edit", h: "pan", p: "polygon", r: "rect", l: "lasso", g: "bucket", m: "measure", t: "text", i: "ink" };
@@ -6657,8 +6965,13 @@
 
   // Expose safe read/debug API for automated QA agents
   window.__HORIZON_DEBUG__ = {
-    version: "2.0.13",
+    version: "2.0.16",
     LABOR_NORM_REFS,
+    HORIZON_BB3012_TASKS,
+    loadHorizonMeetingPlan,
+    setInkMode,
+    openInlineNoteEditor,
+    closeInlineNoteEditor,
     getState: () => JSON.parse(JSON.stringify(state)),
     getMetrics: () => ({
       pdfKey: state.pdfKey,
@@ -6674,6 +6987,8 @@
       currentTab,
       currentTool,
       lassoMode: state.lassoMode,
+      inkMode: state.inkMode,
+      inkTextSize: state.inkTextSize,
       draftCount: draftPoints.length,
       labelMode: state.labelMode,
       isDirty
