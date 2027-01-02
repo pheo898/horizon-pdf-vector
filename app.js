@@ -7655,7 +7655,7 @@
 
   const GUIDE_SECTIONS = {
     overview:
-      '<h4>1. Giới thiệu Horizon PDF Vector v2.0.31</h4>' +
+      '<h4>1. Giới thiệu Horizon PDF Vector v2.0.32</h4>' +
       '<p>Ứng dụng chạy trực tiếp trên trình duyệt (PC, Galaxy Note/S Pen, iPhone/iPad) — không cần cài đặt, dữ liệu lưu riêng theo từng file PDF và có thể đồng bộ nhiều máy qua Supabase Cloud.</p>' +
       '<h4>2. Phân quyền theo 6 Phòng ban (🔐 góc trên phải)</h4>' +
       '<ul>' +
@@ -9425,25 +9425,59 @@
   let cadDoc = null; // { fileType, entities, bounds, worldW, worldH, scaleToWorld, padWorld, mmPerWorldPx, texts }
   let pendingRebarAfterDraw = false;
 
-  const ACI_COLORS = {
-    1: "#ef4444", 2: "#eab308", 3: "#22c55e", 4: "#06b6d4",
-    5: "#3b82f6", 6: "#d946ef", 7: "#1e293b", 8: "#64748b", 9: "#94a3b8"
+  const ACI_COLORS_DARK = {
+    1: "#ff4d4f", 2: "#facc15", 3: "#4ade80", 4: "#22d3ee",
+    5: "#60a5fa", 6: "#e879f9", 7: "#f1f5f9", 8: "#94a3b8", 9: "#cbd5e1"
+  };
+  const ACI_COLORS_LIGHT = {
+    1: "#dc2626", 2: "#b45309", 3: "#15803d", 4: "#0e7490",
+    5: "#1d4ed8", 6: "#a21caf", 7: "#0f172a", 8: "#64748b", 9: "#94a3b8"
   };
 
   function aciToCss(aci, dark) {
-    const n = Number(aci) || 7;
-    if (n === 7) return dark ? "#e2e8f0" : "#0f172a";
-    return ACI_COLORS[n] || (dark ? "#cbd5e1" : "#334155");
+    const n = Math.abs(Math.round(Number(aci) || 7));
+    if (n === 7 || n === 256 || n === 0) return dark ? "#e2e8f0" : "#0f172a";
+    if (n <= 9) return (dark ? ACI_COLORS_DARK[n] : ACI_COLORS_LIGHT[n]) || (dark ? "#e2e8f0" : "#0f172a");
+    if (n >= 250 && n <= 255) {
+      const g = Math.round(60 + ((n - 250) / 5) * 165);
+      const gv = dark ? g : Math.max(40, 235 - g);
+      return "rgb(" + gv + "," + gv + "," + gv + ")";
+    }
+    // Map AutoCAD ACI 10..249 to crisp HSL hue
+    const hue = Math.round(((n - 10) / 240) * 360) % 360;
+    const isLightShade = (n % 2) === 1;
+    const light = dark ? (isLightShade ? 70 : 58) : (isLightShade ? 44 : 36);
+    const sat = (n % 10) >= 6 ? 45 : 78;
+    return "hsl(" + hue + "," + sat + "%," + light + "%)";
+  }
+
+  function extractCadTextStr(raw) {
+    if (raw === null || raw === undefined) return "";
+    if (typeof raw === "string") return raw;
+    if (typeof raw === "number") return String(raw);
+    if (Array.isArray(raw)) return raw.map(extractCadTextStr).filter(Boolean).join(" ");
+    if (typeof raw === "object") {
+      if (typeof raw.text === "string") return raw.text;
+      if (typeof raw.contents === "string") return raw.contents;
+      if (typeof raw.value === "string") return raw.value;
+      if (typeof raw.string === "string") return raw.string;
+      return "";
+    }
+    return "";
   }
 
   function cleanCadMtext(raw) {
-    return String(raw || "")
+    const str = extractCadTextStr(raw);
+    if (!str || str === "[object Object]") return "";
+    return str
       .replace(/\\P/gi, " ")
       .replace(/\{\\[A-Za-z][^;]*;/g, "")
+      .replace(/\\[A-Za-z][0-9.,-]*;/g, "")
       .replace(/[{}]/g, "")
       .replace(/%%c/gi, "Ø")
       .replace(/%%d/gi, "°")
       .replace(/%%p/gi, "±")
+      .replace(/\s+/g, " ")
       .trim();
   }
 
@@ -9576,7 +9610,7 @@
     const minY = ys[pLo], maxY = ys[pHi];
     const spanX = Math.max(1, maxX - minX);
     const spanY = Math.max(1, maxY - minY);
-    const targetMax = 1600;
+    const targetMax = 2200;
     const padWorld = 36;
     const scaleToWorld = (targetMax - padWorld * 2) / Math.max(spanX, spanY);
     const worldW = Math.max(300, Math.round(spanX * scaleToWorld + padWorld * 2));
@@ -9610,53 +9644,80 @@
   function renderCadToCtx(ctx, scaleX, scaleY, offX, offY, dark) {
     if (!cadDoc) return;
     ctx.save();
+    const cw = ctx.canvas.width;
+    const ch = ctx.canvas.height;
     ctx.fillStyle = dark ? "#0b1120" : "#ffffff";
-    ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+    ctx.fillRect(0, 0, cw, ch);
 
     const tx = (x) => offX + (cadDoc.padWorld + (x - cadDoc.bounds.minX) * cadDoc.scaleToWorld) * scaleX;
     const ty = (y) => offY + (cadDoc.padWorld + (cadDoc.bounds.maxY - y) * cadDoc.scaleToWorld) * scaleY;
     const sc = cadDoc.scaleToWorld * scaleX;
-    ctx.lineWidth = Math.max(0.75, Math.min(1.6, 0.9 * (scaleX > 1.5 ? 1.15 : 1)));
+    const dense = cadDoc.entities.length > 6000;
+    // Crisp AutoCAD hairline width so dense rebar layouts never blur into solid dark blocks
+    ctx.lineWidth = dense
+      ? Math.max(0.28, Math.min(0.85, 0.34 * Math.pow(Math.max(1, scaleX), 0.35)))
+      : Math.max(0.45, Math.min(1.1, 0.55 * Math.pow(Math.max(1, scaleX), 0.3)));
 
-    for (const e of cadDoc.entities) {
+    const padCull = 24;
+    for (let idx = 0; idx < cadDoc.entities.length; idx++) {
+      const e = cadDoc.entities[idx];
       const col = aciToCss(e.color, dark);
       if (e.type === "LINE") {
+        const x1 = tx(e.x1), y1 = ty(e.y1), x2 = tx(e.x2), y2 = ty(e.y2);
+        if (Math.max(x1, x2) < -padCull || Math.min(x1, x2) > cw + padCull || Math.max(y1, y2) < -padCull || Math.min(y1, y2) > ch + padCull) continue;
+        if (Math.abs(x2 - x1) + Math.abs(y2 - y1) < 0.35) continue;
         ctx.strokeStyle = col;
         ctx.beginPath();
-        ctx.moveTo(tx(e.x1), ty(e.y1));
-        ctx.lineTo(tx(e.x2), ty(e.y2));
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
         ctx.stroke();
       } else if (e.type === "LWPOLYLINE" && e.pts && e.pts.length >= 2) {
+        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+        for (let k = 0; k < e.pts.length; k++) {
+          const px = tx(e.pts[k].x), py = ty(e.pts[k].y);
+          if (px < minX) minX = px; if (px > maxX) maxX = px;
+          if (py < minY) minY = py; if (py > maxY) maxY = py;
+        }
+        if (maxX < -padCull || minX > cw + padCull || maxY < -padCull || minY > ch + padCull) continue;
+        if ((maxX - minX) + (maxY - minY) < 0.35) continue;
         ctx.strokeStyle = col;
         ctx.beginPath();
-        e.pts.forEach((p, idx) => {
-          if (idx === 0) ctx.moveTo(tx(p.x), ty(p.y));
-          else ctx.lineTo(tx(p.x), ty(p.y));
-        });
+        for (let k = 0; k < e.pts.length; k++) {
+          const px = tx(e.pts[k].x), py = ty(e.pts[k].y);
+          if (k === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
         if (e.closed) ctx.closePath();
         ctx.stroke();
       } else if (e.type === "CIRCLE") {
         const rPx = e.r * sc;
         if (rPx < 0.4) continue;
+        const cx = tx(e.cx), cy = ty(e.cy);
+        if (cx + rPx < -padCull || cx - rPx > cw + padCull || cy + rPx < -padCull || cy - rPx > ch + padCull) continue;
         ctx.strokeStyle = col;
         ctx.beginPath();
-        ctx.arc(tx(e.cx), ty(e.cy), rPx, 0, Math.PI * 2);
+        ctx.arc(cx, cy, rPx, 0, Math.PI * 2);
         ctx.stroke();
       } else if (e.type === "ARC") {
         const rPx = e.r * sc;
         if (rPx < 0.4) continue;
+        const cx = tx(e.cx), cy = ty(e.cy);
+        if (cx + rPx < -padCull || cx - rPx > cw + padCull || cy + rPx < -padCull || cy - rPx > ch + padCull) continue;
         ctx.strokeStyle = col;
         ctx.beginPath();
-        ctx.arc(tx(e.cx), ty(e.cy), rPx, -(e.a2 || 360) * Math.PI / 180, -(e.a1 || 0) * Math.PI / 180);
+        ctx.arc(cx, cy, rPx, -(e.a2 || 360) * Math.PI / 180, -(e.a1 || 0) * Math.PI / 180);
         ctx.stroke();
       } else if (e.type === "TEXT" || e.type === "MTEXT") {
+        const rawFs = (e.h || 180) * sc;
+        if (rawFs < 3.2) continue; // Hide microscopic text when zoomed out so labels stay clean
         const txt = cleanCadMtext(e.text);
         if (!txt) continue;
-        const fs = Math.max(7, Math.min(26, (e.h || 180) * sc));
-        if (fs < 4) continue;
+        const px = tx(e.x), py = ty(e.y);
+        if (px < -180 || px > cw + 180 || py < -40 || py > ch + 40) continue;
+        const fs = Math.min(28, rawFs);
         ctx.fillStyle = col;
         ctx.font = fs.toFixed(1) + "px sans-serif";
-        ctx.fillText(txt, tx(e.x), ty(e.y));
+        ctx.fillText(txt, px, py);
       }
     }
     ctx.restore();
@@ -9773,18 +9834,30 @@
     return { lib, Dwg_File_Type };
   }
 
-  function extractDwgEntitiesRecursive(rawEnts, blockMap, out, xf, depth) {
+  function resolveCadColor(entColor, layerName, layerMap, parentColor) {
+    let c = (entColor === undefined || entColor === null) ? 256 : Number(entColor);
+    if (c === 0 && parentColor) c = parentColor;
+    if (c === 256 || isNaN(c)) {
+      const linfo = layerMap && layerMap.get(String(layerName || "0").toLowerCase());
+      c = linfo ? linfo.color : 7;
+    }
+    return Math.abs(c) || 7;
+  }
+
+  function extractDwgEntitiesRecursive(rawEnts, blockMap, layerMap, out, xf, depth, parentColor) {
     if (!Array.isArray(rawEnts) || depth > 3) return;
     const tx = xf ? xf.tx : 0;
     const ty = xf ? xf.ty : 0;
+    const bx = xf ? (xf.bx || 0) : 0;
+    const by = xf ? (xf.by || 0) : 0;
     const sx = xf ? xf.sx : 1;
     const sy = xf ? xf.sy : 1;
     const rot = xf ? xf.rot : 0;
     const cosR = Math.cos(rot);
     const sinR = Math.sin(rot);
     const mapPt = (px, py) => {
-      const lx = (Number(px) || 0) * sx;
-      const ly = (Number(py) || 0) * sy;
+      const lx = ((Number(px) || 0) - bx) * sx;
+      const ly = ((Number(py) || 0) - by) * sy;
       return {
         x: tx + lx * cosR - ly * sinR,
         y: ty + lx * sinR + ly * cosR
@@ -9795,9 +9868,16 @@
     for (let i = 0; i < rawEnts.length; i++) {
       const e = rawEnts[i];
       if (!e || !e.type) continue;
+      if (e.paperSpace || e.isInPaperSpace || e.isVisible === false) continue;
+
+      const lay = String(e.layer || "0");
+      const layKey = lay.toLowerCase();
+      if (layKey === "defpoints") continue;
+      const linfo = layerMap && layerMap.get(layKey);
+      if (linfo && !linfo.visible) continue;
+
       const tp = String(e.type).toUpperCase();
-      const col = e.colorIndex || 7;
-      const lay = e.layer || "0";
+      const col = resolveCadColor(e.colorIndex, lay, layerMap, parentColor);
 
       if (tp === "LINE" && e.startPoint && e.endPoint) {
         const p1 = mapPt(e.startPoint.x, e.startPoint.y);
@@ -9822,24 +9902,34 @@
           a2: (e.endAngle || Math.PI * 2) * 180 / Math.PI + rotDeg,
           color: col, layer: lay
         });
-      } else if ((tp === "TEXT" || tp === "MTEXT" || tp === "ATTRIB" || tp === "ATTDEF") && (e.text || e.contents)) {
+      } else if ((tp === "TEXT" || tp === "MTEXT" || tp === "ATTRIB" || tp === "ATTDEF")) {
+        const rawTxt = cleanCadMtext(e.text !== undefined ? e.text : e.contents);
+        if (!rawTxt) continue;
         const ptRaw = e.startPoint || e.insertionPoint || e.position || { x: 0, y: 0 };
         const p = mapPt(ptRaw.x, ptRaw.y);
-        out.push({ type: tp === "MTEXT" ? "MTEXT" : "TEXT", x: p.x, y: p.y, h: (e.textHeight || e.height || 180) * scaleAvg, text: e.text || e.contents || "", color: col, layer: lay });
-      } else if (tp === "DIMENSION" && e.text && e.text !== "<>") {
-        const ptRaw = e.textPoint || e.definitionPoint || { x: 0, y: 0 };
-        const p = mapPt(ptRaw.x, ptRaw.y);
-        out.push({ type: "TEXT", x: p.x, y: p.y, h: 160 * scaleAvg, text: e.text, color: col, layer: lay });
+        out.push({ type: tp === "MTEXT" ? "MTEXT" : "TEXT", x: p.x, y: p.y, h: (e.textHeight || e.height || 180) * scaleAvg, text: rawTxt, color: col, layer: lay });
+      } else if (tp === "DIMENSION") {
+        const dimTxt = cleanCadMtext(e.text);
+        if (dimTxt && dimTxt !== "<>") {
+          const ptRaw = e.textPoint || e.definitionPoint || { x: 0, y: 0 };
+          const p = mapPt(ptRaw.x, ptRaw.y);
+          out.push({ type: "TEXT", x: p.x, y: p.y, h: 150 * scaleAvg, text: dimTxt, color: col, layer: lay });
+        }
       } else if (tp === "INSERT" && e.name && blockMap && blockMap.has(e.name)) {
+        const bname = String(e.name);
+        if (/^\*paper_space/i.test(bname)) continue;
+        const blk = blockMap.get(bname);
         const insPt = e.insertionPoint || { x: 0, y: 0 };
         const mp = mapPt(insPt.x, insPt.y);
         const childXf = {
           tx: mp.x, ty: mp.y,
+          bx: blk.basePoint ? (Number(blk.basePoint.x) || 0) : 0,
+          by: blk.basePoint ? (Number(blk.basePoint.y) || 0) : 0,
           sx: sx * (e.xScale || 1),
           sy: sy * (e.yScale || 1),
           rot: rot + (e.rotation || 0)
         };
-        extractDwgEntitiesRecursive(blockMap.get(e.name), blockMap, out, childXf, depth + 1);
+        extractDwgEntitiesRecursive(blk.entities, blockMap, layerMap, out, childXf, depth + 1, col);
       }
     }
   }
@@ -9858,18 +9948,37 @@
       const db = lib.convert(dwg);
       if (lib.dwg_free) lib.dwg_free(dwg);
 
+      // Build AutoCAD Layer visibility & ByLayer color table
+      const layerMap = new Map();
+      const layerEntries = db && db.tables && db.tables.LAYER && Array.isArray(db.tables.LAYER.entries)
+        ? db.tables.LAYER.entries : [];
+      layerEntries.forEach((l) => {
+        if (!l || !l.name) return;
+        const cRaw = (l.colorIndex !== undefined ? l.colorIndex : l.color);
+        const isOff = !!(l.off || l.frozen || (typeof cRaw === "number" && cRaw < 0) || (typeof l.flag === "number" && (l.flag & 1)));
+        layerMap.set(String(l.name).toLowerCase(), {
+          color: Math.abs(Number(cRaw) || 7) || 7,
+          visible: !isOff
+        });
+      });
+
       const blockMap = new Map();
       const blockRecs = db && db.tables && db.tables.BLOCK_RECORD && Array.isArray(db.tables.BLOCK_RECORD.entries)
         ? db.tables.BLOCK_RECORD.entries : [];
       blockRecs.forEach((b) => {
         if (b && b.name && Array.isArray(b.entities) && b.entities.length) {
-          blockMap.set(b.name, b.entities);
+          blockMap.set(b.name, { entities: b.entities, basePoint: b.basePoint || { x: 0, y: 0 } });
         }
       });
 
       const rawEnts = (db && Array.isArray(db.entities)) ? db.entities : [];
       const out = [];
-      extractDwgEntitiesRecursive(rawEnts, blockMap, out, null, 0);
+      extractDwgEntitiesRecursive(rawEnts, blockMap, layerMap, out, null, 0, 7);
+      // Fallback: if all layers appeared off in a quirky DWG, retry ignoring off-layer filter
+      if (!out.length && rawEnts.length) {
+        layerMap.forEach((v) => { v.visible = true; });
+        extractDwgEntitiesRecursive(rawEnts, blockMap, layerMap, out, null, 0, 7);
+      }
       if (!out.length) throw new Error("Bản vẽ DWG (" + verLabel + ") không có đối tượng 2D đọc được trực tiếp");
       return out;
     } catch (err) {
@@ -11677,7 +11786,7 @@
 
   // Expose safe read/debug API for automated QA agents
   window.__HORIZON_DEBUG__ = {
-    version: "2.0.31",
+    version: "2.0.32",
     getSpotlightTargets: () => spotlightTargets.slice(),
     openExternalCrewModal,
     calcExternalCrewMetrics,
