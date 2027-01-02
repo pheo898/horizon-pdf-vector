@@ -827,6 +827,7 @@
   }
 
   async function renderPdfBase() {
+    if (cadDoc && !pdfPage) { renderCadBase(); return; }
     if (!pdfPage) { drawFallbackCadGrid(); return; }
     const vp1 = pdfPage.getViewport({ scale: 1.0 });
     state.worldW = vp1.width;
@@ -850,7 +851,7 @@
   }
 
   function scheduleHiResRender() {
-    if (!pdfPage) return;
+    if (!pdfPage && !cadDoc) return;
     clearTimeout(hiResTimer);
     hiResTimer = setTimeout(() => renderVisibleHiResTile(), 160);
   }
@@ -858,6 +859,7 @@
   let hiResRenderTask = null;
   let hiResNonce = 0;
   async function renderVisibleHiResTile() {
+    if (cadDoc && !pdfPage) { renderCadHiResTile(); return; }
     if (!pdfPage) return;
     const hr = $("pdfHiResCanvas");
     const stageRect = $("stage").getBoundingClientRect();
@@ -1121,12 +1123,24 @@
 
   async function handlePdfFile(file) {
     if (!file) return;
-    showToast("Đang nạp file PDF vector...", 4000);
+    const lower = String(file.name || "").toLowerCase();
     try {
       const buf = await file.arrayBuffer();
+      if (lower.endsWith(".dxf")) {
+        showToast("Đang nạp bản vẽ AutoCAD DXF (offline 1:1 mm)...", 3500);
+        await loadCadBufferInternal(buf, file.name, "dxf");
+        return;
+      }
+      if (lower.endsWith(".dwg")) {
+        showToast("Đang giải mã bản vẽ AutoCAD DWG (WASM)...", 4500);
+        await loadCadBufferInternal(buf, file.name, "dwg");
+        return;
+      }
+      cadDoc = null;
+      showToast("Đang nạp file PDF vector...", 4000);
       await loadPdfBufferInternal(buf, file.name);
     } catch (err) {
-      showToast("Lỗi đọc PDF: " + (err && err.message ? err.message : "không xác định"), 4500);
+      showToast("Lỗi đọc bản vẽ: " + (err && err.message ? err.message : "không xác định"), 5000);
     }
   }
 
@@ -1592,6 +1606,13 @@
     markDirty(true);
     const area = worldAreaToM2(polyAreaWorld(reg.points));
     showToast("Đã tạo " + reg.name + " (" + area.toFixed(1) + " m²)");
+    if (pendingRebarAfterDraw) {
+      pendingRebarAfterDraw = false;
+      selectedType = "region";
+      selectedId = reg.id;
+      setTool("pan");
+      openRebarTakeoffModal(reg.id);
+    }
   }
 
   function finishPolygon() {
@@ -9397,6 +9418,1005 @@
     if (currentTab === "labor") renderLaborView();
   }
 
+
+  // =========================================================================
+  // 14C. AUTOCAD DWG / DXF VIEWER ENGINE & 1:1 MM CALIBRATION (v2.0.29)
+  // =========================================================================
+  let cadDoc = null; // { fileType, entities, bounds, worldW, worldH, scaleToWorld, padWorld, mmPerWorldPx, texts }
+  let pendingRebarAfterDraw = false;
+
+  const ACI_COLORS = {
+    1: "#ef4444", 2: "#eab308", 3: "#22c55e", 4: "#06b6d4",
+    5: "#3b82f6", 6: "#d946ef", 7: "#1e293b", 8: "#64748b", 9: "#94a3b8"
+  };
+
+  function aciToCss(aci, dark) {
+    const n = Number(aci) || 7;
+    if (n === 7) return dark ? "#e2e8f0" : "#0f172a";
+    return ACI_COLORS[n] || (dark ? "#cbd5e1" : "#334155");
+  }
+
+  function cleanCadMtext(raw) {
+    return String(raw || "")
+      .replace(/\\P/gi, " ")
+      .replace(/\{\\[A-Za-z][^;]*;/g, "")
+      .replace(/[{}]/g, "")
+      .replace(/%%c/gi, "Ø")
+      .replace(/%%d/gi, "°")
+      .replace(/%%p/gi, "±")
+      .trim();
+  }
+
+  function parseDxfText(dxfStr) {
+    const lines = String(dxfStr || "").split(/\r?\n/);
+    const entities = [];
+    let inEntities = false;
+    let cur = null;
+    let inPoly = false;
+    let polyEnt = null;
+
+    const pushCur = () => {
+      if (!cur) return;
+      if (cur.type === "LINE" && cur.x1 !== undefined && cur.x2 !== undefined) entities.push(cur);
+      else if (cur.type === "LWPOLYLINE" && cur.pts && cur.pts.length >= 2) entities.push(cur);
+      else if ((cur.type === "CIRCLE" || cur.type === "ARC") && cur.cx !== undefined && cur.r > 0) entities.push(cur);
+      else if ((cur.type === "TEXT" || cur.type === "MTEXT") && cur.text && cur.x !== undefined) entities.push(cur);
+      cur = null;
+    };
+
+    for (let i = 0; i + 1 < lines.length; i += 2) {
+      const code = parseInt(lines[i].trim(), 10);
+      const val = lines[i + 1].trim();
+      if (isNaN(code)) continue;
+
+      if (code === 0 && val === "SECTION") {
+        continue;
+      }
+      if (code === 2 && val === "ENTITIES") {
+        inEntities = true;
+        continue;
+      }
+      if (code === 0 && val === "ENDSEC" && inEntities) {
+        pushCur();
+        if (polyEnt && polyEnt.pts.length >= 2) entities.push(polyEnt);
+        polyEnt = null;
+        inEntities = false;
+        break;
+      }
+      if (!inEntities) continue;
+
+      if (code === 0) {
+        if (inPoly) {
+          if (val === "VERTEX") {
+            cur = { type: "VERTEX", x: 0, y: 0 };
+            continue;
+          } else if (val === "SEQEND") {
+            if (cur && cur.type === "VERTEX") polyEnt.pts.push({ x: cur.x, y: cur.y });
+            if (polyEnt && polyEnt.pts.length >= 2) entities.push(polyEnt);
+            polyEnt = null;
+            inPoly = false;
+            cur = null;
+            continue;
+          }
+        }
+        pushCur();
+        if (val === "POLYLINE") {
+          inPoly = true;
+          polyEnt = { type: "LWPOLYLINE", pts: [], closed: false, color: 7, layer: "0" };
+          cur = null;
+        } else if (val === "LINE" || val === "LWPOLYLINE" || val === "CIRCLE" || val === "ARC" || val === "TEXT" || val === "MTEXT") {
+          cur = { type: val, color: 7, layer: "0", pts: [] };
+        }
+        continue;
+      }
+
+      if (inPoly && !cur && polyEnt) {
+        if (code === 8) polyEnt.layer = val;
+        else if (code === 62) polyEnt.color = parseInt(val, 10) || 7;
+        else if (code === 70) polyEnt.closed = !!(parseInt(val, 10) & 1);
+        continue;
+      }
+      if (inPoly && cur && cur.type === "VERTEX") {
+        if (code === 10) cur.x = parseFloat(val) || 0;
+        else if (code === 20) cur.y = parseFloat(val) || 0;
+        else if (code === 30) { /* ignore z */ }
+        continue;
+      }
+      if (!cur) continue;
+
+      if (code === 8) cur.layer = val;
+      else if (code === 62) cur.color = parseInt(val, 10) || 7;
+      else if (cur.type === "LINE") {
+        if (code === 10) cur.x1 = parseFloat(val) || 0;
+        else if (code === 20) cur.y1 = parseFloat(val) || 0;
+        else if (code === 11) cur.x2 = parseFloat(val) || 0;
+        else if (code === 21) cur.y2 = parseFloat(val) || 0;
+      } else if (cur.type === "LWPOLYLINE") {
+        if (code === 10) cur.pts.push({ x: parseFloat(val) || 0, y: 0 });
+        else if (code === 20 && cur.pts.length) cur.pts[cur.pts.length - 1].y = parseFloat(val) || 0;
+        else if (code === 70) cur.closed = !!(parseInt(val, 10) & 1);
+      } else if (cur.type === "CIRCLE" || cur.type === "ARC") {
+        if (code === 10) cur.cx = parseFloat(val) || 0;
+        else if (code === 20) cur.cy = parseFloat(val) || 0;
+        else if (code === 40) cur.r = parseFloat(val) || 0;
+        else if (code === 50) cur.a1 = parseFloat(val) || 0;
+        else if (code === 51) cur.a2 = parseFloat(val) || 360;
+      } else if (cur.type === "TEXT" || cur.type === "MTEXT") {
+        if (code === 10) cur.x = parseFloat(val) || 0;
+        else if (code === 20) cur.y = parseFloat(val) || 0;
+        else if (code === 40) cur.h = parseFloat(val) || 150;
+        else if (code === 1 || code === 3) cur.text = (cur.text || "") + val;
+      }
+    }
+    pushCur();
+    return entities;
+  }
+
+  function buildCadDocFromEntities(entities, fileType) {
+    if (!entities || !entities.length) throw new Error("Không tìm thấy đối tượng hình học (LINE/POLYLINE/TEXT) trong bản vẽ CAD");
+    const xs = [], ys = [];
+    const pushPt = (x, y) => {
+      if (isFinite(x) && isFinite(y) && Math.abs(x) < 1e9 && Math.abs(y) < 1e9) {
+        xs.push(x); ys.push(y);
+      }
+    };
+    entities.forEach((e) => {
+      if (e.type === "LINE") { pushPt(e.x1, e.y1); pushPt(e.x2, e.y2); }
+      else if (e.type === "LWPOLYLINE") { (e.pts || []).forEach((p) => pushPt(p.x, p.y)); }
+      else if (e.type === "CIRCLE" || e.type === "ARC") { pushPt(e.cx - e.r, e.cy - e.r); pushPt(e.cx + e.r, e.cy + e.r); }
+      else if (e.type === "TEXT" || e.type === "MTEXT") { pushPt(e.x, e.y); }
+    });
+    if (!xs.length) throw new Error("Không xác định được tọa độ bản vẽ CAD");
+    xs.sort((a, b) => a - b);
+    ys.sort((a, b) => a - b);
+    // Use 1%..99% percentile trimming to ignore stray far-away CAD origin dots
+    const pLo = Math.floor(xs.length * 0.005);
+    const pHi = Math.max(pLo, Math.min(xs.length - 1, Math.floor(xs.length * 0.995)));
+    const minX = xs[pLo], maxX = xs[pHi];
+    const minY = ys[pLo], maxY = ys[pHi];
+    const spanX = Math.max(1, maxX - minX);
+    const spanY = Math.max(1, maxY - minY);
+    const targetMax = 1600;
+    const padWorld = 36;
+    const scaleToWorld = (targetMax - padWorld * 2) / Math.max(spanX, spanY);
+    const worldW = Math.max(300, Math.round(spanX * scaleToWorld + padWorld * 2));
+    const worldH = Math.max(300, Math.round(spanY * scaleToWorld + padWorld * 2));
+    const mmPerWorldPx = 1 / scaleToWorld; // AutoCAD drawing units = mm -> exact 1:1 mm calibration
+
+    const toWorld = (x, y) => ({
+      x: padWorld + (x - minX) * scaleToWorld,
+      y: padWorld + (maxY - y) * scaleToWorld
+    });
+
+    const texts = [];
+    entities.forEach((e) => {
+      if (e.type === "TEXT" || e.type === "MTEXT") {
+        const clean = cleanCadMtext(e.text);
+        if (!clean) return;
+        const wpt = toWorld(e.x, e.y);
+        const th = Math.max(6, Math.min(28, (e.h || 180) * scaleToWorld));
+        texts.push({ str: clean, x: wpt.x, y: wpt.y, w: clean.length * th * 0.58, h: th });
+      }
+    });
+
+    return {
+      fileType,
+      entities,
+      bounds: { minX, maxX, minY, maxY, spanX, spanY },
+      worldW, worldH, scaleToWorld, padWorld, mmPerWorldPx, toWorld, texts
+    };
+  }
+
+  function renderCadToCtx(ctx, scaleX, scaleY, offX, offY, dark) {
+    if (!cadDoc) return;
+    ctx.save();
+    ctx.fillStyle = dark ? "#0b1120" : "#ffffff";
+    ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+
+    const tx = (x) => offX + (cadDoc.padWorld + (x - cadDoc.bounds.minX) * cadDoc.scaleToWorld) * scaleX;
+    const ty = (y) => offY + (cadDoc.padWorld + (cadDoc.bounds.maxY - y) * cadDoc.scaleToWorld) * scaleY;
+    const sc = cadDoc.scaleToWorld * scaleX;
+    ctx.lineWidth = Math.max(0.75, Math.min(1.6, 0.9 * (scaleX > 1.5 ? 1.15 : 1)));
+
+    for (const e of cadDoc.entities) {
+      const col = aciToCss(e.color, dark);
+      if (e.type === "LINE") {
+        ctx.strokeStyle = col;
+        ctx.beginPath();
+        ctx.moveTo(tx(e.x1), ty(e.y1));
+        ctx.lineTo(tx(e.x2), ty(e.y2));
+        ctx.stroke();
+      } else if (e.type === "LWPOLYLINE" && e.pts && e.pts.length >= 2) {
+        ctx.strokeStyle = col;
+        ctx.beginPath();
+        e.pts.forEach((p, idx) => {
+          if (idx === 0) ctx.moveTo(tx(p.x), ty(p.y));
+          else ctx.lineTo(tx(p.x), ty(p.y));
+        });
+        if (e.closed) ctx.closePath();
+        ctx.stroke();
+      } else if (e.type === "CIRCLE") {
+        const rPx = e.r * sc;
+        if (rPx < 0.4) continue;
+        ctx.strokeStyle = col;
+        ctx.beginPath();
+        ctx.arc(tx(e.cx), ty(e.cy), rPx, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (e.type === "ARC") {
+        const rPx = e.r * sc;
+        if (rPx < 0.4) continue;
+        ctx.strokeStyle = col;
+        ctx.beginPath();
+        ctx.arc(tx(e.cx), ty(e.cy), rPx, -(e.a2 || 360) * Math.PI / 180, -(e.a1 || 0) * Math.PI / 180);
+        ctx.stroke();
+      } else if (e.type === "TEXT" || e.type === "MTEXT") {
+        const txt = cleanCadMtext(e.text);
+        if (!txt) continue;
+        const fs = Math.max(7, Math.min(26, (e.h || 180) * sc));
+        if (fs < 4) continue;
+        ctx.fillStyle = col;
+        ctx.font = fs.toFixed(1) + "px sans-serif";
+        ctx.fillText(txt, tx(e.x), ty(e.y));
+      }
+    }
+    ctx.restore();
+  }
+
+  function renderCadBase() {
+    if (!cadDoc) return;
+    state.worldW = cadDoc.worldW;
+    state.worldH = cadDoc.worldH;
+    baseCanvasScale = Math.min(1.5, MAX_BASE_CANVAS_DIM / Math.max(cadDoc.worldW, cadDoc.worldH));
+    const c = $("pdfBaseCanvas");
+    c.width = Math.round(cadDoc.worldW * baseCanvasScale);
+    c.height = Math.round(cadDoc.worldH * baseCanvasScale);
+    c.style.width = cadDoc.worldW + "px";
+    c.style.height = cadDoc.worldH + "px";
+    const ctx = c.getContext("2d", { alpha: false });
+    renderCadToCtx(ctx, baseCanvasScale, baseCanvasScale, 0, 0, !!state.darkCad);
+    $("emptyBanner").classList.remove("is-open");
+    scheduleHiResRender();
+  }
+
+  function renderCadHiResTile() {
+    if (!cadDoc) return;
+    const hr = $("pdfHiResCanvas");
+    const stageRect = $("stage").getBoundingClientRect();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const snapZoom = state.view.zoom;
+    const effectiveScale = snapZoom * dpr;
+    if (effectiveScale <= baseCanvasScale * 1.15 || stageRect.width < 10 || stageRect.height < 10) {
+      hr.style.display = "none";
+      return;
+    }
+    const w = Math.max(1, Math.round(stageRect.width * dpr));
+    const h = Math.max(1, Math.round(stageRect.height * dpr));
+    hr.width = w;
+    hr.height = h;
+    hr.style.display = "block";
+    hr.style.position = "absolute";
+    hr.style.left = (-state.view.panX / snapZoom) + "px";
+    hr.style.top = (-state.view.panY / snapZoom) + "px";
+    hr.style.width = (stageRect.width / snapZoom) + "px";
+    hr.style.height = (stageRect.height / snapZoom) + "px";
+    const ctx = hr.getContext("2d", { alpha: false });
+    renderCadToCtx(ctx, effectiveScale, effectiveScale, state.view.panX * dpr, state.view.panY * dpr, !!state.darkCad);
+  }
+
+  async function parseDwgViaWasm(arrayBuf) {
+    const header = new TextDecoder("ascii").decode(new Uint8Array(arrayBuf.slice(0, 6)));
+    const verMap = {
+      AC1015: "AutoCAD 2000", AC1018: "AutoCAD 2004", AC1021: "AutoCAD 2007",
+      AC1024: "AutoCAD 2010", AC1027: "AutoCAD 2013", AC1032: "AutoCAD 2018+"
+    };
+    const verLabel = verMap[header] || header || "DWG";
+    try {
+      const mod = await import("https://cdn.jsdelivr.net/npm/@mlightcad/libredwg-web/+esm");
+      const LibreDwg = mod.LibreDwg || (mod.default && mod.default.LibreDwg);
+      const Dwg_File_Type = mod.Dwg_File_Type || (mod.default && mod.default.Dwg_File_Type) || { DWG: 0 };
+      if (!LibreDwg) throw new Error("Không tải được bộ giải mã DWG WASM");
+      const lib = await LibreDwg.create("https://cdn.jsdelivr.net/npm/@mlightcad/libredwg-web/wasm/");
+      const dwg = lib.dwg_read_data(new Uint8Array(arrayBuf), Dwg_File_Type.DWG);
+      const db = lib.convert(dwg);
+      if (lib.dwg_free) lib.dwg_free(dwg);
+      const rawEnts = (db && Array.isArray(db.entities)) ? db.entities : [];
+      const out = [];
+      rawEnts.forEach((e) => {
+        if (!e || !e.type) return;
+        const tp = String(e.type).toUpperCase();
+        const col = e.colorIndex || 7;
+        const lay = e.layer || "0";
+        if (tp === "LINE" && e.startPoint && e.endPoint) {
+          out.push({ type: "LINE", x1: e.startPoint.x, y1: e.startPoint.y, x2: e.endPoint.x, y2: e.endPoint.y, color: col, layer: lay });
+        } else if ((tp === "LWPOLYLINE" || tp === "POLYLINE") && Array.isArray(e.vertices) && e.vertices.length >= 2) {
+          out.push({ type: "LWPOLYLINE", pts: e.vertices.map((v) => ({ x: v.x, y: v.y })), closed: !!(e.flag & 1 || e.closed), color: col, layer: lay });
+        } else if (tp === "CIRCLE" && e.center && e.radius > 0) {
+          out.push({ type: "CIRCLE", cx: e.center.x, cy: e.center.y, r: e.radius, color: col, layer: lay });
+        } else if (tp === "ARC" && e.center && e.radius > 0) {
+          out.push({ type: "ARC", cx: e.center.x, cy: e.center.y, r: e.radius, a1: (e.startAngle || 0) * 180 / Math.PI, a2: (e.endAngle || Math.PI * 2) * 180 / Math.PI, color: col, layer: lay });
+        } else if ((tp === "TEXT" || tp === "MTEXT") && (e.text || e.contents)) {
+          const pt = e.startPoint || e.insertionPoint || e.position || { x: 0, y: 0 };
+          out.push({ type: tp, x: pt.x || 0, y: pt.y || 0, h: e.textHeight || e.height || 180, text: e.text || e.contents || "", color: col, layer: lay });
+        }
+      });
+      if (!out.length) throw new Error("Bản vẽ DWG (" + verLabel + ") không có đối tượng 2D đọc được trực tiếp");
+      return out;
+    } catch (err) {
+      throw new Error("Không giải mã trực tiếp được file DWG (" + verLabel + ") trên trình duyệt (" + (err && err.message ? err.message : "cần mạng tải WASM") + "). Mẹo nhanh 3 giây: mở trong AutoCAD → Save As → chọn AutoCAD 2013 DXF (.dxf) rồi nạp lại — mở tức thì 100% offline & chuẩn tỉ lệ 1:1 mm!");
+    }
+  }
+
+  async function loadCadBufferInternal(arrayBuf, fileName, fileType, opts) {
+    const o = opts || {};
+    let entities = [];
+    if (fileType === "dxf") {
+      const txt = new TextDecoder("utf-8", { fatal: false }).decode(new Uint8Array(arrayBuf));
+      entities = parseDxfText(txt);
+    } else {
+      entities = await parseDwgViaWasm(arrayBuf);
+    }
+    const parsed = buildCadDocFromEntities(entities, fileType);
+    cadDoc = parsed;
+    pdfDoc = null;
+    pdfPage = null;
+    pdfArrayBuffer = arrayBuf.slice(0);
+    pdfTextCache = parsed.texts.slice();
+
+    const newKey = computePdfKey(arrayBuf, fileName);
+    const savedDocs = getSavedDocsMap();
+    if (state.pdfKey !== newKey) {
+      if (savedDocs[newKey] && savedDocs[newKey].state) {
+        const res = normalizeProjectState(savedDocs[newKey].state);
+        state = res.normalized;
+        state.pdfKey = newKey;
+      } else {
+        state = createFreshPdfState(newKey, fileName);
+      }
+    }
+    state.pdfName = fileName;
+    state.mmPerWorldPx = parsed.mmPerWorldPx;
+    state.scaleSource = "CAD " + fileType.toUpperCase() + " 1:1 mm";
+    if (!o.skipSaveBlob) {
+      await savePdfBlob(arrayBuf.slice(0), fileName, newKey);
+    }
+    $("pdfNameChip").textContent = fileName;
+    $("pdfNameChip").title = fileName;
+    $("btnPdfText").textContent = "Đổi file";
+    renderCadBase();
+    updateDarkBtn();
+    updateScaleStrip();
+    zoomFit();
+    renderAll();
+    persistStateNow({ pushCloudNow: false });
+    showToast("✅ Đã nạp bản vẽ " + fileType.toUpperCase() + " (" + parsed.entities.length + " nét CAD, " + parsed.texts.length + " chữ · tỉ lệ 1:1 mm)!", 4200);
+  }
+
+  // =========================================================================
+  // 14D. ZONE-BASED REBAR TAKEOFF ON DRAWING (v2.0.29)
+  // =========================================================================
+  let rbActiveRegId = "";
+  let rbWorkingItems = [];
+
+  function steelUnitWeightKgPerM(dMm) {
+    const d = Math.max(4, Number(dMm) || 12);
+    return 0.006165 * d * d;
+  }
+
+  function getRegionGeoMeters(reg) {
+    if (!reg || !Array.isArray(reg.points) || reg.points.length < 3) {
+      return { areaM2: 0, perimM: 0, lxM: 0, lyM: 0, bb: { x: 0, y: 0, w: 0, h: 0 } };
+    }
+    const bb = polyBbox(reg.points);
+    return {
+      areaM2: worldAreaToM2(polyAreaWorld(reg.points)),
+      perimM: worldLenToM(polyPerimeterWorld(reg.points)),
+      lxM: worldLenToM(bb.w),
+      lyM: worldLenToM(bb.h),
+      bb
+    };
+  }
+
+  function scanRebarCalloutsInRegion(reg) {
+    const found = [];
+    if (!reg || !Array.isArray(reg.points) || reg.points.length < 3 || !Array.isArray(pdfTextCache) || !pdfTextCache.length) return found;
+    const bb = polyBbox(reg.points);
+    const pad = 28;
+    const seen = new Set();
+    const reMesh = /(?:Ø|ø|Φ|φ|%%c|phi|[dD])\s*(\d{1,2})\s*(?:a|@|-|\/)\s*(\d{2,3})/i;
+    const reBar = /(\d{1,3})\s*(?:Ø|ø|Φ|φ|%%c|phi|[dD])\s*(\d{1,2})(?:[^\d]*(?:L|l)\s*=\s*(\d{3,5}))?/i;
+
+    for (const t of pdfTextCache) {
+      const s = String(t.str || "").trim();
+      if (!s || s.length > 48) continue;
+      if (t.x < bb.x - pad || t.x > bb.x + bb.w + pad || t.y < bb.y - pad || t.y > bb.y + bb.h + pad) continue;
+      const mMesh = s.match(reMesh);
+      if (mMesh) {
+        const d = parseInt(mMesh[1], 10);
+        const sp = parseInt(mMesh[2], 10);
+        if (d >= 6 && d <= 36 && sp >= 50 && sp <= 500) {
+          const k = "mesh_" + d + "_" + sp;
+          if (!seen.has(k)) {
+            seen.add(k);
+            found.push({ mode: "mesh", raw: s, label: "Ø" + d + "a" + sp, d, spacing: sp });
+          }
+          continue;
+        }
+      }
+      const mBar = s.match(reBar);
+      if (mBar) {
+        const cnt = parseInt(mBar[1], 10);
+        const d = parseInt(mBar[2], 10);
+        const lenMm = mBar[3] ? parseInt(mBar[3], 10) : 0;
+        if (cnt >= 1 && cnt <= 500 && d >= 6 && d <= 36) {
+          const k = "bar_" + cnt + "_" + d + "_" + lenMm;
+          if (!seen.has(k)) {
+            seen.add(k);
+            found.push({ mode: "bar", raw: s, label: cnt + "Ø" + d + (lenMm ? (" L=" + (lenMm / 1000).toFixed(2) + "m") : ""), count: cnt, d, cutLenM: lenMm ? Number((lenMm / 1000).toFixed(2)) : 0 });
+          }
+        }
+      }
+    }
+    return found;
+  }
+
+  function calcRebarRow(item, geo, wastePct) {
+    const d = Math.max(6, Math.min(40, Number(item.d) || 12));
+    const wp = Math.max(0, Number(wastePct) || 0);
+    const factor = 1 + wp / 100;
+    const unitW = steelUnitWeightKgPerM(d);
+    let barsCount = 0;
+    let netLenM = 0;
+    const segments = [];
+
+    if (item.mode === "bar") {
+      barsCount = Math.max(0, Math.round(Number(item.count) || 0));
+      const cutL = Math.max(0, Number(item.cutLenM) || 0);
+      netLenM = barsCount * cutL;
+      if (barsCount > 0 && cutL > 0.05) {
+        segments.push({ d, lenM: cutL, count: barsCount, label: item.name || ("Thanh Ø" + d) });
+      }
+    } else {
+      const spM = Math.max(0.05, (Number(item.spacing) || 150) / 1000);
+      const layers = Math.max(1, Math.round(Number(item.layers) || 1));
+      const lx = Math.max(0, geo.lxM || 0);
+      const ly = Math.max(0, geo.lyM || 0);
+      // Scale bounding-box bar estimate by actual polygon fill ratio so L-shaped or irregular zones are accurate!
+      const boxArea = lx * ly;
+      const fillRatio = (boxArea > 0.01 && geo.areaM2 > 0) ? Math.min(1, geo.areaM2 / boxArea) : 1;
+      const dir = item.dir || "xy";
+      let len1Layer = 0;
+      let cnt1Layer = 0;
+      if (dir === "x" || dir === "xy") {
+        const nx = ly > 0 ? (Math.ceil(ly / spM) + 1) : 0;
+        const cutLx = Math.max(0, lx * fillRatio);
+        cnt1Layer += nx;
+        len1Layer += nx * cutLx;
+        if (nx > 0 && cutLx > 0.05) {
+          segments.push({ d, lenM: cutLx, count: nx * layers, label: (item.name || ("Lưới Ø" + d)) + " (X)" });
+        }
+      }
+      if (dir === "y" || dir === "xy") {
+        const ny = lx > 0 ? (Math.ceil(lx / spM) + 1) : 0;
+        const cutLy = Math.max(0, ly * fillRatio);
+        cnt1Layer += ny;
+        len1Layer += ny * cutLy;
+        if (ny > 0 && cutLy > 0.05) {
+          segments.push({ d, lenM: cutLy, count: ny * layers, label: (item.name || ("Lưới Ø" + d)) + " (Y)" });
+        }
+      }
+      barsCount = Math.round(cnt1Layer * layers);
+      netLenM = len1Layer * layers;
+    }
+
+    const totalLenM = netLenM * factor;
+    const netWeightKg = netLenM * unitW;
+    const weightKg = totalLenM * unitW;
+    const stockL = Math.max(3, Number($("rbStockLenM") ? $("rbStockLenM").value : 11.7) || 11.7);
+    const bars117 = totalLenM > 0 ? Math.ceil(totalLenM / stockL) : 0;
+    return { d, barsCount, netLenM, totalLenM, netWeightKg, weightKg, bars117, segments };
+  }
+
+  // v2.0.30: 1D Cutting Stock Optimizer (First-Fit Decreasing) grouped by diameter
+  function computeRebarCuttingPlan(items, geo, stockLenM, lapFactorD) {
+    const stockL = Math.max(3, Math.min(15, Number(stockLenM) || 11.7));
+    const lapMult = Math.max(20, Math.min(60, Number(lapFactorD) || 40));
+    const byDiamSegs = {};
+
+    (items || []).forEach((it) => {
+      const c = calcRebarRow(it, geo, 0);
+      c.segments.forEach((seg) => {
+        if (!byDiamSegs[seg.d]) byDiamSegs[seg.d] = [];
+        byDiamSegs[seg.d].push(seg);
+      });
+    });
+
+    const groups = [];
+    let grandStockBars = 0;
+    let grandNetKg = 0;
+    let grandStockKg = 0;
+    let grandReuseM = 0;
+    let grandScrapM = 0;
+    let grandSplices = 0;
+
+    Object.keys(byDiamSegs).sort((a, b) => Number(a) - Number(b)).forEach((dk) => {
+      const d = Number(dk);
+      const unitW = steelUnitWeightKgPerM(d);
+      const lapM = Math.min(stockL * 0.4, (lapMult * d) / 1000);
+      const pieces = [];
+      let fullBarsFromLong = 0;
+      let splices = 0;
+      let netRequiredLenM = 0;
+
+      byDiamSegs[dk].forEach((seg) => {
+        const L = Math.round(seg.lenM * 100) / 100;
+        const cnt = Math.max(0, Math.round(seg.count));
+        if (L <= 0 || cnt <= 0) return;
+        netRequiredLenM += L * cnt;
+        if (L <= stockL + 1e-6) {
+          for (let i = 0; i < cnt; i++) pieces.push(Math.min(stockL, L));
+        } else {
+          // Split long bar into full stock bars + overlapped remainder piece
+          const step = Math.max(0.5, stockL - lapM);
+          const extraSplices = Math.ceil((L - stockL) / step);
+          const remRaw = L - extraSplices * step;
+          const remPiece = Math.round(Math.min(stockL, Math.max(0.1, remRaw)) * 100) / 100;
+          fullBarsFromLong += extraSplices * cnt;
+          splices += extraSplices * cnt;
+          for (let i = 0; i < cnt; i++) pieces.push(remPiece);
+        }
+      });
+
+      // First-Fit Decreasing (FFD) bin packing
+      pieces.sort((a, b) => b - a);
+      const bins = [];
+      for (let i = 0; i < pieces.length; i++) {
+        const len = pieces[i];
+        let placed = false;
+        for (let b = 0; b < bins.length; b++) {
+          if (bins[b].rem + 1e-6 >= len) {
+            bins[b].cuts.push(len);
+            bins[b].used += len;
+            bins[b].rem = Math.max(0, stockL - bins[b].used);
+            placed = true;
+            break;
+          }
+        }
+        if (!placed) {
+          bins.push({ cuts: [len], used: len, rem: Math.max(0, stockL - len) });
+        }
+      }
+
+      // Group identical cutting patterns for foreman-friendly display
+      const patternMap = new Map();
+      if (fullBarsFromLong > 0) {
+        const fullKey = stockL.toFixed(2) + "|FULL";
+        patternMap.set(fullKey, {
+          count: fullBarsFromLong,
+          cuts: [stockL],
+          used: stockL,
+          rem: 0,
+          isFullSplice: true
+        });
+      }
+      bins.forEach((b) => {
+        const key = b.cuts.map((x) => x.toFixed(2)).join("+");
+        const ex = patternMap.get(key);
+        if (ex) ex.count += 1;
+        else patternMap.set(key, { count: 1, cuts: b.cuts.slice(), used: b.used, rem: b.rem, isFullSplice: false });
+      });
+
+      const patterns = Array.from(patternMap.values()).sort((a, b) => b.count - a.count || a.rem - b.rem);
+      const totalStockBars = fullBarsFromLong + bins.length;
+      const totalStockLenM = totalStockBars * stockL;
+      const totalCutLenM = fullBarsFromLong * stockL + bins.reduce((s, b) => s + b.used, 0);
+      let reuseM = 0;
+      let scrapM = 0;
+      bins.forEach((b) => {
+        if (b.rem >= 1.0) reuseM += b.rem;
+        else scrapM += b.rem;
+      });
+      const cutWastePct = totalStockLenM > 0 ? ((totalStockLenM - netRequiredLenM) / totalStockLenM) * 100 : 0;
+      const netKg = netRequiredLenM * unitW;
+      const stockKg = totalStockLenM * unitW;
+
+      grandStockBars += totalStockBars;
+      grandNetKg += netKg;
+      grandStockKg += stockKg;
+      grandReuseM += reuseM;
+      grandScrapM += scrapM;
+      grandSplices += splices;
+
+      groups.push({
+        d, stockL, lapM, splices, patterns, totalStockBars,
+        totalStockLenM, totalCutLenM, netRequiredLenM,
+        netKg, stockKg, reuseM, scrapM, cutWastePct
+      });
+    });
+
+    const grandWastePct = grandStockKg > 0 ? ((grandStockKg - grandNetKg) / grandStockKg) * 100 : 0;
+    return {
+      stockL, lapMult, groups,
+      grandStockBars, grandNetKg, grandStockKg,
+      grandReuseM, grandScrapM, grandSplices, grandWastePct
+    };
+  }
+
+  function formatCutPatternText(cuts) {
+    const counts = [];
+    cuts.forEach((c) => {
+      const lbl = c.toFixed(2);
+      const last = counts[counts.length - 1];
+      if (last && last.lbl === lbl) last.n += 1;
+      else counts.push({ lbl, n: 1 });
+    });
+    return counts.map((x) => (x.n > 1 ? (x.n + "×" + x.lbl + "m") : (x.lbl + "m"))).join(" + ");
+  }
+
+  function syncRbWasteChips(val) {
+    const num = Number(val);
+    document.querySelectorAll("[data-rb-waste]").forEach((btn) => {
+      btn.classList.toggle("is-active", Math.abs(Number(btn.dataset.rbWaste) - num) < 0.01);
+    });
+  }
+
+  function renderRebarCuttingPlan(geo, wastePct) {
+    const box = $("rbCutPlanBody");
+    if (!box) return;
+    if (!rbWorkingItems.length) {
+      box.innerHTML = '<div style="font-size:11.5px;color:#94a3b8;">Thêm các dòng thép ở bảng trên để hệ thống tự động ghép cắt tối ưu theo cây chuẩn 11,7 m.</div>';
+      return;
+    }
+    const stockL = Math.max(3, Number($("rbStockLenM") ? $("rbStockLenM").value : 11.7) || 11.7);
+    const lapD = Math.max(20, Number($("rbLapFactorD") ? $("rbLapFactorD").value : 40) || 40);
+    const plan = computeRebarCuttingPlan(rbWorkingItems, geo, stockL, lapD);
+    if (!plan.groups.length) {
+      box.innerHTML = '<div style="font-size:11.5px;color:#94a3b8;">Chưa có thanh thép hợp lệ (chiều dài > 0) để lập sơ đồ cắt.</div>';
+      return;
+    }
+
+    const kpiHtml =
+      '<div class="rb-cut-kpi">' +
+        '<span class="rb-cut-kpi-pill">🪵 Tổng cây cấp (' + plan.stockL.toFixed(1) + 'm): <strong style="color:#38bdf8;">' + plan.grandStockBars + ' cây</strong></span>' +
+        '<span class="rb-cut-kpi-pill">⚖️ KL thép cấp (theo cây): <strong style="color:#4ade80;">' + plan.grandStockKg.toFixed(1) + ' kg (' + (plan.grandStockKg / 1000).toFixed(3) + ' T)</strong></span>' +
+        '<span class="rb-cut-kpi-pill">📉 Hao hụt cắt thực tế: <strong style="color:' + (plan.grandWastePct <= wastePct + 1 ? '#4ade80' : '#fbbf24') + ';">' + plan.grandWastePct.toFixed(1) + '%</strong></span>' +
+        '<span class="rb-cut-kpi-pill">♻️ Đề-xê tái dùng (≥1m): <strong style="color:#4ade80;">' + plan.grandReuseM.toFixed(1) + ' m</strong> · Phế liệu: <strong style="color:#fbbf24;">' + plan.grandScrapM.toFixed(1) + ' m</strong></span>' +
+        (plan.grandSplices > 0 ? '<span class="rb-cut-kpi-pill">🔗 Mối nối chồng (' + plan.lapMult + 'd): <strong>' + plan.grandSplices + ' mối</strong></span>' : '') +
+      '</div>';
+
+    const groupsHtml = plan.groups.map((g) => {
+      const rowsHtml = g.patterns.map((p, idx) => {
+        const segVis = p.cuts.map((c) => {
+          const wPct = Math.max(2, (c / g.stockL) * 100);
+          return '<div class="rb-cut-seg" style="width:' + wPct.toFixed(2) + '%;" title="' + c.toFixed(2) + 'm"></div>';
+        }).join("");
+        const remPct = Math.max(0, (p.rem / g.stockL) * 100);
+        const remCls = p.rem >= 1.0 ? "rb-cut-rem-reuse" : "rb-cut-rem-scrap";
+        const remTag = p.rem < 0.01
+          ? '<span style="color:#94a3b8;">0.00 m</span>'
+          : (p.rem >= 1.0
+            ? '<span class="rb-tag-reuse">' + p.rem.toFixed(2) + ' m (tái dùng)</span>'
+            : '<span class="rb-tag-scrap">' + p.rem.toFixed(2) + ' m (đề-xê)</span>');
+        return (
+          '<tr>' +
+            '<td style="width:42px;color:#94a3b8;">#' + (idx + 1) + '</td>' +
+            '<td style="width:74px;"><strong style="color:#38bdf8;">' + p.count + ' cây</strong></td>' +
+            '<td><strong>' + escapeHtml(formatCutPatternText(p.cuts)) + '</strong>' + (p.isFullSplice ? ' <small style="color:#94a3b8;">(cây nguyên nối chồng)</small>' : '') + '</td>' +
+            '<td style="width:74px;">' + p.used.toFixed(2) + ' m</td>' +
+            '<td style="width:128px;">' + remTag + '</td>' +
+            '<td style="width:130px;"><div class="rb-cut-bar-vis">' + segVis + (remPct > 0.4 ? ('<div class="' + remCls + '" style="width:' + remPct.toFixed(2) + '%;"></div>') : '') + '</div></td>' +
+          '</tr>'
+        );
+      }).join("");
+
+      return (
+        '<div class="rb-cut-group">' +
+          '<div class="rb-cut-group-head">' +
+            '<div><strong style="color:#f8fafc;">Ø' + g.d + '</strong> · Cần cấp <strong style="color:#38bdf8;">' + g.totalStockBars + ' cây ' + g.stockL.toFixed(1) + 'm</strong> (' + g.stockKg.toFixed(1) + ' kg cấp / ' + g.netKg.toFixed(1) + ' kg tịnh)</div>' +
+            '<div style="color:#cbd5e1;">Hao hụt cắt: <strong style="color:' + (g.cutWastePct <= 5 ? '#4ade80' : '#fbbf24') + ';">' + g.cutWastePct.toFixed(1) + '%</strong> · Tái dùng: ' + g.reuseM.toFixed(1) + 'm · Đề-xê: ' + g.scrapM.toFixed(1) + 'm</div>' +
+          '</div>' +
+          '<div style="overflow-x:auto;">' +
+            '<table class="rb-cut-table">' +
+              '<thead><tr><th>Mẫu</th><th>Số cây</th><th>Tổ hợp cắt trên 1 cây ' + g.stockL.toFixed(1) + 'm</th><th>Tổng cắt</th><th>Phần dư / cây</th><th>Minh họa</th></tr></thead>' +
+              '<tbody>' + rowsHtml + '</tbody>' +
+            '</table>' +
+          '</div>' +
+        '</div>'
+      );
+    }).join("");
+
+    box.innerHTML = kpiHtml + groupsHtml;
+  }
+
+  function renderRebarTakeoffBody() {
+    const reg = state.regions.find((r) => r.id === rbActiveRegId) || null;
+    const geo = getRegionGeoMeters(reg);
+    const wastePct = Math.max(0, Number($("rbWastePct") ? $("rbWastePct").value : 2) || 0);
+    syncRbWasteChips(wastePct);
+
+    if ($("rbAreaVal")) $("rbAreaVal").textContent = geo.areaM2.toFixed(2) + " m²";
+    if ($("rbDimsVal")) $("rbDimsVal").textContent = geo.lxM.toFixed(2) + " × " + geo.lyM.toFixed(2) + " m";
+    if ($("rbPerimVal")) $("rbPerimVal").textContent = geo.perimM.toFixed(2) + " m";
+    if ($("rbScaleVal")) $("rbScaleVal").textContent = "1pt = " + state.mmPerWorldPx.toFixed(2) + " mm (" + state.scaleSource + ")";
+
+    // Detected rebar callouts inside zone
+    const det = scanRebarCalloutsInRegion(reg);
+    if ($("rbDetectedCount")) $("rbDetectedCount").textContent = det.length + " ký hiệu";
+    if ($("rbDetectedChips")) {
+      if (!det.length) {
+        $("rbDetectedChips").innerHTML = '<span style="color:#64748b;font-size:11px;">Chưa quét thấy chữ ký hiệu thép (VD: Ø14a150, 6Ø20) trong vùng này — bạn có thể chọn Mẫu nhanh hoặc bấm ➕ Thêm dòng bên dưới.</span>';
+      } else {
+        $("rbDetectedChips").innerHTML = det.map((it, idx) =>
+          '<button type="button" class="rb-chip" data-rb-add-det="' + idx + '" title="Bấm để thêm vào bảng bóc tách">➕ ' + escapeHtml(it.label) + ' <small style="opacity:0.75;">(' + escapeHtml(it.raw) + ')</small></button>'
+        ).join("");
+        $("rbDetectedChips").querySelectorAll("[data-rb-add-det]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const dItem = det[parseInt(btn.dataset.rbAddDet, 10)];
+            if (!dItem) return;
+            if (dItem.mode === "mesh") {
+              rbWorkingItems.push({
+                id: "rbi_" + Date.now() + "_" + Math.random().toString(36).slice(2, 5),
+                name: "Thép " + dItem.label + " (" + dItem.raw + ")",
+                mode: "mesh", dir: "x", layers: 1, d: dItem.d, spacing: dItem.spacing, count: 10, cutLenM: Math.max(1, Number(geo.lxM.toFixed(2)))
+              });
+            } else {
+              rbWorkingItems.push({
+                id: "rbi_" + Date.now() + "_" + Math.random().toString(36).slice(2, 5),
+                name: "Gia cường " + dItem.label,
+                mode: "bar", dir: "x", layers: 1, d: dItem.d, spacing: 150, count: dItem.count, cutLenM: dItem.cutLenM || Math.max(1, Number(geo.lxM.toFixed(2)))
+              });
+            }
+            renderRebarTakeoffBody();
+          });
+        });
+      }
+    }
+
+    const tbody = $("rbItemsTbody");
+    if (!tbody) return;
+    if (!rbWorkingItems.length) {
+      tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;color:#94a3b8;padding:14px;">Chưa có dòng thép nào cho khu vực này — hãy bấm <b>Mẫu nhanh</b> hoặc <b>➕ Thêm thép lưới/rải</b> ở trên.</td></tr>';
+    } else {
+      tbody.innerHTML = rbWorkingItems.map((it, idx) => {
+        const c = calcRebarRow(it, geo, wastePct);
+        const isBar = it.mode === "bar";
+        return (
+          '<tr data-rb-idx="' + idx + '">' +
+            '<td><input type="text" data-rb-f="name" value="' + escapeHtml(it.name || "") + '" placeholder="VD: Thép lớp trên X"></td>' +
+            '<td><select data-rb-f="mode">' +
+              '<option value="mesh"' + (!isBar ? " selected" : "") + '>Lưới/Rải</option>' +
+              '<option value="bar"' + (isBar ? " selected" : "") + '>Thanh rời</option>' +
+            '</select></td>' +
+            '<td>' + (isBar
+              ? '<input type="number" min="1" step="1" data-rb-f="count" value="' + (Number(it.count) || 1) + '" title="Số thanh">'
+              : '<select data-rb-f="dir"><option value="xy"' + (it.dir === "xy" ? " selected" : "") + '>2 phương X+Y</option><option value="x"' + (it.dir === "x" ? " selected" : "") + '>Phương X</option><option value="y"' + (it.dir === "y" ? " selected" : "") + '>Phương Y</option></select>'
+            ) + '</td>' +
+            '<td>' + (isBar
+              ? '<input type="number" min="0.1" step="0.1" data-rb-f="cutLenM" value="' + (Number(it.cutLenM) || 2) + '" title="Chiều dài cắt 1 thanh (m)">'
+              : '<select data-rb-f="layers"><option value="1"' + (Number(it.layers) === 1 ? " selected" : "") + '>1 lớp</option><option value="2"' + (Number(it.layers) === 2 ? " selected" : "") + '>2 lớp</option></select>'
+            ) + '</td>' +
+            '<td><select data-rb-f="d">' +
+              [6, 8, 10, 12, 14, 16, 18, 20, 22, 25, 28, 32].map((dv) => '<option value="' + dv + '"' + (Number(it.d) === dv ? " selected" : "") + '>Ø' + dv + '</option>').join("") +
+            '</select></td>' +
+            '<td>' + (isBar ? '<span style="color:#64748b;">—</span>' : '<input type="number" min="50" max="500" step="10" data-rb-f="spacing" value="' + (Number(it.spacing) || 150) + '">') + '</td>' +
+            '<td><strong>' + c.totalLenM.toFixed(1) + '</strong><br><small style="color:#94a3b8;">' + c.barsCount + ' thanh</small></td>' +
+            '<td><strong style="color:#4ade80;">' + c.weightKg.toFixed(1) + '</strong>' + (wastePct > 0 ? ('<br><small style="color:#94a3b8;">tịnh ' + c.netWeightKg.toFixed(1) + '</small>') : '') + '</td>' +
+            '<td><div style="display:flex;align-items:center;gap:4px;"><span>' + c.bars117 + '</span><button type="button" class="btn-danger" data-rb-del="' + idx + '" style="padding:2px 5px;font-size:10px;">✕</button></div></td>' +
+          '</tr>'
+        );
+      }).join("");
+
+      tbody.querySelectorAll("tr[data-rb-idx]").forEach((tr) => {
+        const idx = parseInt(tr.dataset.rbIdx, 10);
+        const it = rbWorkingItems[idx];
+        if (!it) return;
+        tr.querySelectorAll("[data-rb-f]").forEach((el) => {
+          const evName = el.tagName === "SELECT" ? "change" : "input";
+          el.addEventListener(evName, () => {
+            const f = el.dataset.rbF;
+            if (f === "name" || f === "mode" || f === "dir") it[f] = el.value;
+            else it[f] = Number(el.value) || 0;
+            renderRebarTakeoffBody();
+          });
+        });
+        const del = tr.querySelector("[data-rb-del]");
+        if (del) del.addEventListener("click", () => {
+          rbWorkingItems.splice(idx, 1);
+          renderRebarTakeoffBody();
+        });
+      });
+    }
+
+    // Aggregate summary by diameter + net vs gross tonnage + TT 38/2026/TT-BXD estimated man-days
+    const byD = {};
+    let totNetKg = 0, totKg = 0, totNetLen = 0, totLen = 0, totBars117 = 0, estManDays = 0;
+    rbWorkingItems.forEach((it) => {
+      const c = calcRebarRow(it, geo, wastePct);
+      if (!byD[c.d]) byD[c.d] = { netKg: 0, grossKg: 0 };
+      byD[c.d].netKg += c.netWeightKg;
+      byD[c.d].grossKg += c.weightKg;
+      totNetKg += c.netWeightKg;
+      totKg += c.weightKg;
+      totNetLen += c.netLenM;
+      totLen += c.totalLenM;
+      totBars117 += c.bars117;
+      // TT 38/2026/TT-BXD slab/foundation rebar norm: <=10mm ~12.5 công/tấn, <=18mm ~9.8 công/tấn, >18mm ~7.8 công/tấn
+      const mdPerTon = c.d <= 10 ? 12.5 : (c.d <= 18 ? 9.8 : 7.8);
+      estManDays += (c.weightKg / 1000) * mdPerTon;
+    });
+    const diamPills = Object.keys(byD).sort((a, b) => Number(a) - Number(b)).map((dk) =>
+      '<span class="rb-diam-pill"><strong>Ø' + dk + '</strong>: ' + byD[dk].grossKg.toFixed(1) + ' kg' +
+      (wastePct > 0 ? (' <small style="color:#94a3b8;">(tịnh ' + byD[dk].netKg.toFixed(1) + ')</small>') : '') + '</span>'
+    ).join("");
+    const kgPerM2 = geo.areaM2 > 0 ? (totKg / geo.areaM2) : 0;
+    const wasteKg = Math.max(0, totKg - totNetKg);
+    if ($("rbSummaryBar")) {
+      $("rbSummaryBar").innerHTML =
+        '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">' +
+          '<div style="font-size:13px;">⚖️ KL dự trù (+' + wastePct + '% hao hụt): <strong style="color:#4ade80;">' + totKg.toFixed(1) + ' kg (' + (totKg / 1000).toFixed(3) + ' tấn)</strong>' +
+            ' · <span style="font-size:12px;color:#cbd5e1;">KL tịnh: <b>' + totNetKg.toFixed(1) + ' kg</b> (+' + wasteKg.toFixed(1) + ' kg hao hụt)</span>' +
+            (kgPerM2 > 0 ? (' · Hàm lượng: <strong style="color:#38bdf8;">' + kgPerM2.toFixed(1) + ' kg/m²</strong>') : '') + '</div>' +
+          '<div style="font-size:12px;color:#cbd5e1;">📏 Tổng dài: <b>' + totLen.toFixed(1) + ' m</b> (tịnh ' + totNetLen.toFixed(1) + ' m) · 🪵 Ước tính: <b>' + totBars117 + ' cây</b> · 👷 TT 38/2026: <b>~' + estManDays.toFixed(1) + ' công</b></div>' +
+        '</div>' +
+        (diamPills ? ('<div class="rb-diam-pills">' + diamPills + '</div>') : '');
+    }
+
+    renderRebarCuttingPlan(geo, wastePct);
+  }
+
+  function openRebarTakeoffModal(regId) {
+    const sel = $("rbZoneSelect");
+    if (!sel) return;
+    if (!state.regions.length) {
+      sel.innerHTML = '<option value="">(Chưa có khu vực nào — bấm Khoanh khu vực mới)</option>';
+      rbActiveRegId = "";
+      rbWorkingItems = [];
+      renderRebarTakeoffBody();
+      openModal("modalRebarTakeoff");
+      return;
+    }
+    const targetId = regId || (selectedType === "region" ? selectedId : "") || state.regions[state.regions.length - 1].id;
+    rbActiveRegId = state.regions.some((r) => r.id === targetId) ? targetId : state.regions[0].id;
+    sel.innerHTML = state.regions.map((r) => {
+      const lay = getLayer(r.layerId);
+      const area = worldAreaToM2(polyAreaWorld(r.points));
+      return '<option value="' + escapeHtml(r.id) + '"' + (r.id === rbActiveRegId ? " selected" : "") + '>' +
+        escapeHtml(r.name + " — " + (lay ? lay.name : "") + " (" + area.toFixed(1) + " m²)") + '</option>';
+    }).join("");
+
+    const reg = state.regions.find((r) => r.id === rbActiveRegId);
+    rbWorkingItems = (reg && Array.isArray(reg.rebarItems)) ? JSON.parse(JSON.stringify(reg.rebarItems)) : [];
+    if ($("rbWastePct")) $("rbWastePct").value = String(reg && reg.rebarWastePct !== undefined ? reg.rebarWastePct : 2);
+    if ($("rbStockLenM")) $("rbStockLenM").value = String(reg && reg.rebarStockLenM !== undefined ? reg.rebarStockLenM : 11.7);
+    if ($("rbLapFactorD")) $("rbLapFactorD").value = String(reg && reg.rebarLapFactorD !== undefined ? reg.rebarLapFactorD : 40);
+    renderRebarTakeoffBody();
+    openModal("modalRebarTakeoff");
+  }
+
+  function applyRebarPreset(presetKey) {
+    const reg = state.regions.find((r) => r.id === rbActiveRegId);
+    const geo = getRegionGeoMeters(reg);
+    const defL = Math.max(2, Number(geo.lxM.toFixed(2)) || 4);
+    const mk = (name, mode, dir, layers, d, spacing, count, cutLenM) => ({
+      id: "rbi_" + Date.now() + "_" + Math.random().toString(36).slice(2, 5),
+      name, mode, dir, layers, d, spacing, count: count || 10, cutLenM: cutLenM || defL
+    });
+    if (presetKey === "slab_2l") {
+      rbWorkingItems.push(mk("Thép sàn 2 lớp (X+Y)", "mesh", "xy", 2, 12, 150));
+    } else if (presetKey === "reinf_b2") {
+      rbWorkingItems.push(mk("Gia cường lớp trên phương X", "mesh", "x", 1, 14, 150));
+      rbWorkingItems.push(mk("Gia cường lớp trên phương Y", "mesh", "y", 1, 16, 150));
+    } else if (presetKey === "mat_18") {
+      rbWorkingItems.push(mk("Thép đài móng / bè 2 lớp (X+Y)", "mesh", "xy", 2, 18, 150));
+    } else if (presetKey === "wall_w250") {
+      rbWorkingItems.push(mk("Thép đứng vách 2 mặt", "mesh", "y", 2, 14, 150));
+      rbWorkingItems.push(mk("Thép ngang vách 2 mặt", "mesh", "x", 2, 12, 150));
+    }
+    renderRebarTakeoffBody();
+  }
+
+  function buildRebarZaloText() {
+    const reg = state.regions.find((r) => r.id === rbActiveRegId);
+    const geo = getRegionGeoMeters(reg);
+    const wastePct = Math.max(0, Number($("rbWastePct") ? $("rbWastePct").value : 2) || 0);
+    const stockL = Math.max(3, Number($("rbStockLenM") ? $("rbStockLenM").value : 11.7) || 11.7);
+    const lines = [
+      "🔩 BẢNG BÓC TÁCH CỐT THÉP KHU VỰC: " + (reg ? reg.name : "Chưa chọn"),
+      "📐 Diện tích: " + geo.areaM2.toFixed(2) + " m² (" + geo.lxM.toFixed(2) + "×" + geo.lyM.toFixed(2) + " m) | Hao hụt thép: " + wastePct + "%",
+      "--------------------------------"
+    ];
+    let totNetKg = 0, totKg = 0, totBars = 0;
+    const byD = {};
+    rbWorkingItems.forEach((it, idx) => {
+      const c = calcRebarRow(it, geo, wastePct);
+      totNetKg += c.netWeightKg;
+      totKg += c.weightKg; totBars += c.bars117;
+      byD[c.d] = (byD[c.d] || 0) + c.weightKg;
+      const spec = it.mode === "bar" ? (it.count + "Ø" + c.d + " L=" + it.cutLenM + "m") : ("Ø" + c.d + "a" + it.spacing + " (" + it.layers + " lớp " + String(it.dir || "xy").toUpperCase() + ")");
+      lines.push((idx + 1) + ". " + (it.name || "Thép") + " — " + spec + ": " + c.totalLenM.toFixed(1) + " m = " + c.weightKg.toFixed(1) + " kg (tịnh " + c.netWeightKg.toFixed(1) + " kg · " + c.bars117 + " cây " + stockL.toFixed(1) + "m)");
+    });
+    lines.push("--------------------------------");
+    lines.push("📊 Theo đường kính (+hao hụt): " + Object.keys(byD).sort((a, b) => Number(a) - Number(b)).map((d) => "Ø" + d + ": " + byD[d].toFixed(1) + " kg").join(" | "));
+    lines.push("⚖️ KL TỊNH: " + totNetKg.toFixed(1) + " kg (" + (totNetKg / 1000).toFixed(3) + " T)");
+    lines.push("⚖️ TỔNG DỰ TRÙ (+" + wastePct + "%): " + totKg.toFixed(1) + " kg (" + (totKg / 1000).toFixed(3) + " tấn) · " + totBars + " cây " + stockL.toFixed(1) + "m");
+    return lines.join("\n");
+  }
+
+  function buildRebarCutPlanZaloText() {
+    const reg = state.regions.find((r) => r.id === rbActiveRegId);
+    const geo = getRegionGeoMeters(reg);
+    const stockL = Math.max(3, Number($("rbStockLenM") ? $("rbStockLenM").value : 11.7) || 11.7);
+    const lapD = Math.max(20, Number($("rbLapFactorD") ? $("rbLapFactorD").value : 40) || 40);
+    const plan = computeRebarCuttingPlan(rbWorkingItems, geo, stockL, lapD);
+    const lines = [
+      "✂️ SƠ ĐỒ TỐI ƯU CẮT THÉP CÂY " + plan.stockL.toFixed(1) + "M — " + (reg ? reg.name : "Khu vực chọn"),
+      "📐 Vùng: " + geo.areaM2.toFixed(2) + " m² | Nối chồng: " + plan.lapMult + "d | Tổng cấp: " + plan.grandStockBars + " cây (" + plan.grandStockKg.toFixed(1) + " kg)",
+      "📉 Hao hụt cắt thực tế: " + plan.grandWastePct.toFixed(1) + "% | Tái dùng (≥1m): " + plan.grandReuseM.toFixed(1) + " m | Phế liệu: " + plan.grandScrapM.toFixed(1) + " m",
+      "--------------------------------"
+    ];
+    plan.groups.forEach((g) => {
+      lines.push("🔹 Ø" + g.d + " — Cần " + g.totalStockBars + " cây " + g.stockL.toFixed(1) + "m (" + g.stockKg.toFixed(1) + " kg cấp / hao hụt cắt " + g.cutWastePct.toFixed(1) + "%):");
+      g.patterns.forEach((p, idx) => {
+        const remNote = p.rem < 0.01 ? "hết cây" : ("dư " + p.rem.toFixed(2) + "m" + (p.rem >= 1.0 ? " [tái dùng]" : " [đề-xê]"));
+        lines.push("   " + (idx + 1) + ") " + p.count + " cây × [" + formatCutPatternText(p.cuts) + "] = " + p.used.toFixed(2) + "m (" + remNote + ")");
+      });
+    });
+    return lines.join("\n");
+  }
+
+  function exportRebarCsv() {
+    const reg = state.regions.find((r) => r.id === rbActiveRegId);
+    const geo = getRegionGeoMeters(reg);
+    const wastePct = Math.max(0, Number($("rbWastePct") ? $("rbWastePct").value : 2) || 0);
+    const stockL = Math.max(3, Number($("rbStockLenM") ? $("rbStockLenM").value : 11.7) || 11.7);
+    if (!rbWorkingItems.length) { showToast("Chưa có dữ liệu thép để xuất CSV"); return; }
+    const esc = (v) => '"' + String(v === undefined || v === null ? "" : v).replace(/"/g, '""') + '"';
+    const rows = [["Khu vực", "Hạng mục", "Kiểu", "ĐK (mm)", "Bước a (mm)", "Số lớp / Dài cắt", "Số thanh", "Dài tịnh (m)", "Hao hụt (%)", "Tổng dài (+HH) (m)", "KL tịnh (kg)", "KL dự trù (+HH) (kg)", "Cây " + stockL.toFixed(1) + "m"].map(esc).join(",")];
+    rbWorkingItems.forEach((it) => {
+      const c = calcRebarRow(it, geo, wastePct);
+      rows.push([
+        reg ? reg.name : "", it.name || "", it.mode === "bar" ? "Thanh rời" : ("Lưới " + String(it.dir || "xy").toUpperCase()),
+        "Ø" + c.d, it.mode === "bar" ? "" : it.spacing, it.mode === "bar" ? (it.cutLenM + "m") : (it.layers + " lớp"),
+        c.barsCount, c.netLenM.toFixed(2), wastePct, c.totalLenM.toFixed(2), c.netWeightKg.toFixed(2), c.weightKg.toFixed(2), c.bars117
+      ].map(esc).join(","));
+    });
+    const blob = new Blob(["\uFEFF" + rows.join("\n")], { type: "text/csv;charset=utf-8;" });
+    deliverFileToUser(blob, "BocThep_" + sanitizeFilename(reg ? reg.name : "KhuVuc") + ".csv", "text/csv");
+  }
+
+  function exportRebarCutPlanCsv() {
+    const reg = state.regions.find((r) => r.id === rbActiveRegId);
+    const geo = getRegionGeoMeters(reg);
+    const stockL = Math.max(3, Number($("rbStockLenM") ? $("rbStockLenM").value : 11.7) || 11.7);
+    const lapD = Math.max(20, Number($("rbLapFactorD") ? $("rbLapFactorD").value : 40) || 40);
+    const plan = computeRebarCuttingPlan(rbWorkingItems, geo, stockL, lapD);
+    if (!plan.groups.length) { showToast("Chưa có sơ đồ cắt cây để xuất CSV"); return; }
+    const esc = (v) => '"' + String(v === undefined || v === null ? "" : v).replace(/"/g, '""') + '"';
+    const rows = [[
+      "Khu vực", "Đường kính", "Mẫu cắt", "Số cây chuẩn (" + plan.stockL.toFixed(1) + "m)",
+      "Tổ hợp đoạn cắt trên 1 cây", "Tổng dài cắt / cây (m)", "Phần dư / cây (m)",
+      "Phân loại dư", "Tổng dư mẫu (m)", "KL thép cấp (kg)", "Hao hụt cắt nhóm (%)"
+    ].map(esc).join(",")];
+    plan.groups.forEach((g) => {
+      const unitW = steelUnitWeightKgPerM(g.d);
+      g.patterns.forEach((p, idx) => {
+        const cls = p.rem < 0.01 ? "Hết cây" : (p.rem >= 1.0 ? "Tái sử dụng (≥1m)" : "Phế liệu đề-xê");
+        rows.push([
+          reg ? reg.name : "", "Ø" + g.d, "#" + (idx + 1), p.count,
+          formatCutPatternText(p.cuts), p.used.toFixed(2), p.rem.toFixed(2),
+          cls, (p.rem * p.count).toFixed(2), (p.count * g.stockL * unitW).toFixed(2), g.cutWastePct.toFixed(2)
+        ].map(esc).join(","));
+      });
+    });
+    rows.push([
+      "TỔNG CỘNG", "", "", plan.grandStockBars,
+      "Tái dùng: " + plan.grandReuseM.toFixed(2) + "m | Phế liệu: " + plan.grandScrapM.toFixed(2) + "m",
+      "", "", "", (plan.grandReuseM + plan.grandScrapM).toFixed(2),
+      plan.grandStockKg.toFixed(2), plan.grandWastePct.toFixed(2)
+    ].map(esc).join(","));
+    const blob = new Blob(["\uFEFF" + rows.join("\n")], { type: "text/csv;charset=utf-8;" });
+    deliverFileToUser(blob, "ToiUuCatThep117m_" + sanitizeFilename(reg ? reg.name : "KhuVuc") + ".csv", "text/csv");
+  }
+
   function bindUi() {
     // PDF file input
     $("pdfFileInput").addEventListener("change", (e) => {
@@ -9413,7 +10433,7 @@
       e.preventDefault();
       $("dropOverlay").classList.remove("is-open");
       const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-      if (f && (f.type === "application/pdf" || /\.pdf$/i.test(f.name))) handlePdfFile(f);
+      if (f && (f.type === "application/pdf" || /\.(pdf|dwg|dxf)$/i.test(f.name))) handlePdfFile(f);
     });
 
     // Top bar
@@ -9970,6 +10990,7 @@
       state.darkCad = !state.darkCad;
       state.blendMode = state.darkCad ? "screen" : "multiply";
       updateDarkBtn();
+      if (cadDoc && !pdfPage) renderCadBase();
       renderOverlaySvg(); updateLoupe(); markDirty(true);
     });
     $("btnZoomOut").addEventListener("click", () => {
@@ -10077,6 +11098,102 @@
       const reg = state.regions.find((r) => r.id === selectedId);
       if (reg) { pushHistory(); reg.pattern = e.target.value; renderOverlaySvg(); markDirty(true); }
     });
+    if ($("btnRebarTakeoffTop")) $("btnRebarTakeoffTop").addEventListener("click", () => openRebarTakeoffModal(selectedType === "region" ? selectedId : ""));
+    if ($("btnSelRebar")) $("btnSelRebar").addEventListener("click", () => {
+      if (selectedType === "region" && selectedId) openRebarTakeoffModal(selectedId);
+      else openRebarTakeoffModal("");
+    });
+    if ($("rbZoneSelect")) $("rbZoneSelect").addEventListener("change", () => {
+      rbActiveRegId = $("rbZoneSelect").value;
+      const reg = state.regions.find((r) => r.id === rbActiveRegId);
+      rbWorkingItems = (reg && Array.isArray(reg.rebarItems)) ? JSON.parse(JSON.stringify(reg.rebarItems)) : [];
+      if ($("rbWastePct")) $("rbWastePct").value = String(reg && reg.rebarWastePct !== undefined ? reg.rebarWastePct : 2);
+      if ($("rbStockLenM")) $("rbStockLenM").value = String(reg && reg.rebarStockLenM !== undefined ? reg.rebarStockLenM : 11.7);
+      if ($("rbLapFactorD")) $("rbLapFactorD").value = String(reg && reg.rebarLapFactorD !== undefined ? reg.rebarLapFactorD : 40);
+      renderRebarTakeoffBody();
+    });
+    if ($("rbWastePct")) $("rbWastePct").addEventListener("input", renderRebarTakeoffBody);
+    document.querySelectorAll("[data-rb-waste]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if ($("rbWastePct")) $("rbWastePct").value = btn.dataset.rbWaste;
+        renderRebarTakeoffBody();
+      });
+    });
+    if ($("rbStockLenM")) $("rbStockLenM").addEventListener("input", renderRebarTakeoffBody);
+    if ($("rbLapFactorD")) $("rbLapFactorD").addEventListener("change", renderRebarTakeoffBody);
+    if ($("btnRbCopyCutZalo")) $("btnRbCopyCutZalo").addEventListener("click", async () => {
+      if (!rbWorkingItems.length) { showToast("Chưa có dữ liệu thép để copy sơ đồ cắt"); return; }
+      try { await navigator.clipboard.writeText(buildRebarCutPlanZaloText()); showToast("✂️ Đã copy sơ đồ cắt cây 11.7m gửi Zalo!"); }
+      catch (_) { showToast("Không copy tự động được — hãy kiểm tra quyền clipboard"); }
+    });
+    if ($("btnRbExportCutCsv")) $("btnRbExportCutCsv").addEventListener("click", exportRebarCutPlanCsv);
+    if ($("btnRbDrawNewZone")) $("btnRbDrawNewZone").addEventListener("click", () => {
+      pendingRebarAfterDraw = true;
+      closeModal("modalRebarTakeoff");
+      switchTab("draw");
+      setTool("rect");
+      showToast("✏️ Hãy kéo khoanh 1 khu vực trên bản vẽ (Chữ nhật hoặc đổi sang Đa giác) — bảng bóc thép sẽ tự mở ngay khi khép vùng!", 4800);
+    });
+    if ($("btnRbAddMeshRow")) $("btnRbAddMeshRow").addEventListener("click", () => {
+      rbWorkingItems.push({ id: "rbi_" + Date.now(), name: "Thép lưới khu vực", mode: "mesh", dir: "xy", layers: 1, d: 12, spacing: 150, count: 10, cutLenM: 3 });
+      renderRebarTakeoffBody();
+    });
+    if ($("btnRbAddBarRow")) $("btnRbAddBarRow").addEventListener("click", () => {
+      const reg = state.regions.find((r) => r.id === rbActiveRegId);
+      const geo = getRegionGeoMeters(reg);
+      rbWorkingItems.push({ id: "rbi_" + Date.now(), name: "Thép gia cường", mode: "bar", dir: "x", layers: 1, d: 16, spacing: 150, count: 10, cutLenM: Math.max(1, Number(geo.lxM.toFixed(2)) || 3) });
+      renderRebarTakeoffBody();
+    });
+    document.querySelectorAll("[data-rb-preset]").forEach((btn) => {
+      btn.addEventListener("click", () => applyRebarPreset(btn.dataset.rbPreset));
+    });
+    if ($("btnRbSave")) $("btnRbSave").addEventListener("click", () => {
+      const reg = state.regions.find((r) => r.id === rbActiveRegId);
+      if (!reg) { showToast("Hãy chọn hoặc khoanh 1 khu vực trước khi lưu"); return; }
+      reg.rebarItems = JSON.parse(JSON.stringify(rbWorkingItems));
+      reg.rebarWastePct = Math.max(0, Number($("rbWastePct") ? $("rbWastePct").value : 2) || 0);
+      reg.rebarStockLenM = Math.max(3, Number($("rbStockLenM") ? $("rbStockLenM").value : 11.7) || 11.7);
+      reg.rebarLapFactorD = Math.max(20, Number($("rbLapFactorD") ? $("rbLapFactorD").value : 40) || 40);
+      persistStateNow({ pushCloudNow: true });
+      showToast("✅ Đã lưu bảng bóc tách thép cho [" + reg.name + "]!");
+    });
+    if ($("btnRbCopyZalo")) $("btnRbCopyZalo").addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(buildRebarZaloText()); showToast("Đã copy bảng thống kê thép Zalo!"); }
+      catch (_) { showToast("Không copy tự động được — hãy kiểm tra quyền clipboard"); }
+    });
+    if ($("btnRbExportCsv")) $("btnRbExportCsv").addEventListener("click", exportRebarCsv);
+    if ($("btnRbPushProgress")) $("btnRbPushProgress").addEventListener("click", () => {
+      const reg = state.regions.find((r) => r.id === rbActiveRegId);
+      const geo = getRegionGeoMeters(reg);
+      const wastePct = Math.max(0, Number($("rbWastePct") ? $("rbWastePct").value : 2) || 0);
+      let totKg = 0;
+      let totNetKg = 0;
+      rbWorkingItems.forEach((it) => {
+        const c = calcRebarRow(it, geo, wastePct);
+        totKg += c.weightKg;
+        totNetKg += c.netWeightKg;
+      });
+      if (totKg <= 0) { showToast("Chưa có khối lượng thép để đẩy sang Tiến độ"); return; }
+      if (!Array.isArray(state.progressTasks)) state.progressTasks = [];
+      state.progressTasks.unshift({
+        id: "pt_rb_" + Date.now(),
+        name: "Gia công & lắp dựng cốt thép — " + (reg ? reg.name : "Khu vực chọn"),
+        layerId: reg ? reg.layerId : state.activeLayerId,
+        team: "Tổ sắt thép",
+        status: "Đang chờ",
+        progress: 0,
+        planQty: Number((totKg / 1000).toFixed(3)),
+        doneQty: 0,
+        unit: "tấn",
+        startDate: todayIsoDate(),
+        endDate: shiftIsoDate(todayIsoDate(), 3),
+        note: "Bóc tách khu vực (" + geo.areaM2.toFixed(1) + " m², KL tịnh " + totNetKg.toFixed(1) + " kg + " + wastePct + "% hao hụt = " + totKg.toFixed(1) + " kg)",
+        updatedAt: Date.now()
+      });
+      persistStateNow({ pushCloudNow: true });
+      showToast("📊 Đã đẩy " + (totKg / 1000).toFixed(3) + " tấn thép sang tab Tiến độ!");
+    });
+
     $("btnSelRename").addEventListener("click", () => {
       if (selectedType === "region") {
         const reg = state.regions.find((r) => r.id === selectedId);
@@ -10429,7 +11546,7 @@
 
   // Expose safe read/debug API for automated QA agents
   window.__HORIZON_DEBUG__ = {
-    version: "2.0.28",
+    version: "2.0.30",
     getSpotlightTargets: () => spotlightTargets.slice(),
     openExternalCrewModal,
     calcExternalCrewMetrics,
@@ -10700,6 +11817,11 @@
         const okLib = await ensurePdfJs();
         if (okLib) {
           const storedKey = storedPdf.pdfKey || computePdfKey(storedPdf.data, storedPdf.name);
+          const storedLower = String(storedPdf.name || "").toLowerCase();
+          if (storedLower.endsWith(".dxf") || storedLower.endsWith(".dwg")) {
+            await loadCadBufferInternal(storedPdf.data.slice(0), storedPdf.name, storedLower.endsWith(".dwg") ? "dwg" : "dxf", { skipSaveBlob: true });
+            return;
+          }
           pdfDoc = await window.pdfjsLib.getDocument({ data: storedPdf.data.slice(0) }).promise;
           pdfPage = await pdfDoc.getPage(1);
           pdfArrayBuffer = storedPdf.data.slice(0);
