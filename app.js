@@ -1126,7 +1126,7 @@
     const lower = String(file.name || "").toLowerCase();
     try {
       const buf = await file.arrayBuffer();
-      if (lower.endsWith(".dxf")) {
+      if (lower.endsWith(".dxf") || lower.endsWith(".dfx")) {
         showToast("Đang nạp bản vẽ AutoCAD DXF (offline 1:1 mm)...", 3500);
         await loadCadBufferInternal(buf, file.name, "dxf");
         return;
@@ -1137,6 +1137,8 @@
         return;
       }
       cadDoc = null;
+      cadRawSource = null;
+      if ($("cadBlockSelect")) $("cadBlockSelect").style.display = "none";
       showToast("Đang nạp file PDF vector...", 4000);
       await loadPdfBufferInternal(buf, file.name);
     } catch (err) {
@@ -7655,7 +7657,7 @@
 
   const GUIDE_SECTIONS = {
     overview:
-      '<h4>1. Giới thiệu Horizon PDF Vector v2.0.33</h4>' +
+      '<h4>1. Giới thiệu Horizon PDF Vector v2.0.35</h4>' +
       '<p>Ứng dụng chạy trực tiếp trên trình duyệt (PC, Galaxy Note/S Pen, iPhone/iPad) — không cần cài đặt, dữ liệu lưu riêng theo từng file PDF và có thể đồng bộ nhiều máy qua Supabase Cloud.</p>' +
       '<h4>2. Phân quyền theo 6 Phòng ban (🔐 góc trên phải)</h4>' +
       '<ul>' +
@@ -9423,6 +9425,7 @@
   // 14C. AUTOCAD DWG / DXF VIEWER ENGINE & 1:1 MM CALIBRATION (v2.0.29)
   // =========================================================================
   let cadDoc = null; // { fileType, entities, bounds, worldW, worldH, scaleToWorld, padWorld, mmPerWorldPx, texts }
+  let cadRawSource = null; // { fileType, fileName, mode, masterBlocks, buildEntitiesFn }
   let pendingRebarAfterDraw = false;
 
   const ACI_COLORS_DARK = {
@@ -9481,109 +9484,387 @@
       .trim();
   }
 
-  function parseDxfText(dxfStr) {
+  // v2.0.35: Full AutoCAD-grade offline DXF parser (LAYER + BLOCKS + DIMENSION *D + LEADER + INSERT/ATTRIB + Anti-Overlap Master View)
+  function parseDxfSource(dxfStr) {
     const lines = String(dxfStr || "").split(/\r?\n/);
-    const entities = [];
-    let inEntities = false;
-    let cur = null;
-    let inPoly = false;
-    let polyEnt = null;
-
-    const pushCur = () => {
-      if (!cur) return;
-      if (cur.type === "LINE" && cur.x1 !== undefined && cur.x2 !== undefined) entities.push(cur);
-      else if (cur.type === "LWPOLYLINE" && cur.pts && cur.pts.length >= 2) entities.push(cur);
-      else if ((cur.type === "CIRCLE" || cur.type === "ARC") && cur.cx !== undefined && cur.r > 0) entities.push(cur);
-      else if ((cur.type === "TEXT" || cur.type === "MTEXT") && cur.text && cur.x !== undefined) entities.push(cur);
-      cur = null;
-    };
-
+    const pairs = [];
     for (let i = 0; i + 1 < lines.length; i += 2) {
       const code = parseInt(lines[i].trim(), 10);
-      const val = lines[i + 1].trim();
-      if (isNaN(code)) continue;
+      if (!isNaN(code)) pairs.push({ code, val: lines[i + 1].trim() });
+    }
 
-      if (code === 0 && val === "SECTION") {
-        continue;
-      }
-      if (code === 2 && val === "ENTITIES") {
-        inEntities = true;
-        continue;
-      }
-      if (code === 0 && val === "ENDSEC" && inEntities) {
-        pushCur();
-        if (polyEnt && polyEnt.pts.length >= 2) entities.push(polyEnt);
-        polyEnt = null;
-        inEntities = false;
-        break;
-      }
-      if (!inEntities) continue;
+    const layerMap = new Map();
+    const blockMap = new Map();
+    const modelEnts = [];
 
-      if (code === 0) {
-        if (inPoly) {
-          if (val === "VERTEX") {
-            cur = { type: "VERTEX", x: 0, y: 0 };
-            continue;
-          } else if (val === "SEQEND") {
-            if (cur && cur.type === "VERTEX") polyEnt.pts.push({ x: cur.x, y: cur.y });
-            if (polyEnt && polyEnt.pts.length >= 2) entities.push(polyEnt);
-            polyEnt = null;
-            inPoly = false;
-            cur = null;
+    let section = "";
+    let i = 0;
+    const n = pairs.length;
+
+    const readEntityList = (stopVals, targetArr) => {
+      let cur = null;
+      let inPoly = false;
+      let polyEnt = null;
+      let pendingInsert = null;
+
+      const pushCur = () => {
+        if (!cur) return;
+        const tp = cur.type;
+        if (tp === "LINE" && cur.x1 !== undefined && cur.x2 !== undefined) targetArr.push(cur);
+        else if ((tp === "LWPOLYLINE" || tp === "LEADER") && cur.pts && cur.pts.length >= 2) targetArr.push(cur);
+        else if ((tp === "CIRCLE" || tp === "ARC") && cur.cx !== undefined && cur.r > 0) targetArr.push(cur);
+        else if ((tp === "TEXT" || tp === "MTEXT") && cur.text && cur.x !== undefined) targetArr.push(cur);
+        else if (tp === "DIMENSION" && (cur.blockName || cur.text)) targetArr.push(cur);
+        else if (tp === "SOLID" && cur.pts && cur.pts.length >= 3) targetArr.push(cur);
+        else if (tp === "ATTRIB" && cur.text && cur.x !== undefined) {
+          if (pendingInsert) pendingInsert.attribs.push(cur);
+          else targetArr.push(cur);
+        } else if (tp === "INSERT" && cur.name) {
+          targetArr.push(cur);
+          if (cur.hasAttribs) pendingInsert = cur;
+        }
+        cur = null;
+      };
+
+      while (i < n) {
+        const { code, val } = pairs[i];
+        if (code === 0 && stopVals.indexOf(val) >= 0) {
+          pushCur();
+          if (polyEnt && polyEnt.pts.length >= 2) targetArr.push(polyEnt);
+          return;
+        }
+        i++;
+
+        if (code === 0) {
+          if (inPoly) {
+            if (val === "VERTEX") {
+              if (cur && cur.type === "VERTEX") polyEnt.pts.push({ x: cur.x, y: cur.y });
+              cur = { type: "VERTEX", x: 0, y: 0 };
+              continue;
+            } else if (val === "SEQEND") {
+              if (cur && cur.type === "VERTEX") polyEnt.pts.push({ x: cur.x, y: cur.y });
+              if (polyEnt && polyEnt.pts.length >= 2) targetArr.push(polyEnt);
+              polyEnt = null;
+              inPoly = false;
+              cur = null;
+              continue;
+            }
+          }
+          if (pendingInsert && val === "SEQEND") {
+            pushCur();
+            pendingInsert = null;
             continue;
           }
+          pushCur();
+          if (val === "POLYLINE") {
+            inPoly = true;
+            polyEnt = { type: "LWPOLYLINE", pts: [], closed: false, color: 256, layer: "0", paperSpace: false };
+            cur = null;
+          } else if (val === "ATTDEF") {
+            cur = null;
+          } else if (val === "LINE" || val === "LWPOLYLINE" || val === "LEADER" || val === "CIRCLE" || val === "ARC" || val === "TEXT" || val === "MTEXT" || val === "ATTRIB") {
+            cur = { type: val, color: 256, layer: "0", pts: [], paperSpace: false, rot: 0, flags: 0 };
+          } else if (val === "DIMENSION") {
+            cur = { type: "DIMENSION", blockName: "", text: "", x: 0, y: 0, color: 256, layer: "0", paperSpace: false };
+          } else if (val === "SOLID") {
+            cur = { type: "SOLID", pts: [], closed: true, color: 256, layer: "0", paperSpace: false };
+          } else if (val === "INSERT") {
+            cur = { type: "INSERT", name: "", color: 256, layer: "0", paperSpace: false, x: 0, y: 0, sx: 1, sy: 1, rot: 0, hasAttribs: false, attribs: [] };
+          } else {
+            cur = null;
+          }
+          continue;
         }
-        pushCur();
-        if (val === "POLYLINE") {
-          inPoly = true;
-          polyEnt = { type: "LWPOLYLINE", pts: [], closed: false, color: 7, layer: "0" };
-          cur = null;
-        } else if (val === "LINE" || val === "LWPOLYLINE" || val === "CIRCLE" || val === "ARC" || val === "TEXT" || val === "MTEXT") {
-          cur = { type: val, color: 7, layer: "0", pts: [] };
+
+        if (inPoly && !cur && polyEnt) {
+          if (code === 8) polyEnt.layer = val;
+          else if (code === 62) polyEnt.color = parseInt(val, 10);
+          else if (code === 67) polyEnt.paperSpace = parseInt(val, 10) === 1;
+          else if (code === 70) polyEnt.closed = !!(parseInt(val, 10) & 1);
+          continue;
         }
-        continue;
-      }
+        if (inPoly && cur && cur.type === "VERTEX") {
+          if (code === 10) cur.x = parseFloat(val) || 0;
+          else if (code === 20) cur.y = parseFloat(val) || 0;
+          continue;
+        }
+        if (!cur) continue;
 
-      if (inPoly && !cur && polyEnt) {
-        if (code === 8) polyEnt.layer = val;
-        else if (code === 62) polyEnt.color = parseInt(val, 10) || 7;
-        else if (code === 70) polyEnt.closed = !!(parseInt(val, 10) & 1);
-        continue;
+        if (code === 8) cur.layer = val;
+        else if (code === 62) cur.color = parseInt(val, 10);
+        else if (code === 67) cur.paperSpace = parseInt(val, 10) === 1;
+        else if (cur.type === "LINE") {
+          if (code === 10) cur.x1 = parseFloat(val) || 0;
+          else if (code === 20) cur.y1 = parseFloat(val) || 0;
+          else if (code === 11) cur.x2 = parseFloat(val) || 0;
+          else if (code === 21) cur.y2 = parseFloat(val) || 0;
+        } else if (cur.type === "LWPOLYLINE" || cur.type === "LEADER") {
+          if (code === 10) cur.pts.push({ x: parseFloat(val) || 0, y: 0 });
+          else if (code === 20 && cur.pts.length) cur.pts[cur.pts.length - 1].y = parseFloat(val) || 0;
+          else if (code === 70 && cur.type === "LWPOLYLINE") cur.closed = !!(parseInt(val, 10) & 1);
+        } else if (cur.type === "SOLID") {
+          if (code === 10 || code === 11 || code === 12 || code === 13) cur.pts.push({ x: parseFloat(val) || 0, y: 0 });
+          else if ((code === 20 || code === 21 || code === 22 || code === 23) && cur.pts.length) cur.pts[cur.pts.length - 1].y = parseFloat(val) || 0;
+        } else if (cur.type === "CIRCLE" || cur.type === "ARC") {
+          if (code === 10) cur.cx = parseFloat(val) || 0;
+          else if (code === 20) cur.cy = parseFloat(val) || 0;
+          else if (code === 40) cur.r = parseFloat(val) || 0;
+          else if (code === 50) cur.a1 = parseFloat(val) || 0;
+          else if (code === 51) cur.a2 = parseFloat(val) || 360;
+        } else if (cur.type === "TEXT" || cur.type === "MTEXT" || cur.type === "ATTRIB") {
+          if (code === 10) cur.x = parseFloat(val) || 0;
+          else if (code === 20) cur.y = parseFloat(val) || 0;
+          else if (code === 40) cur.h = parseFloat(val) || 150;
+          else if (code === 50) cur.rot = (parseFloat(val) || 0) * Math.PI / 180;
+          else if (code === 70) cur.flags = parseInt(val, 10) || 0;
+          else if (code === 1 || code === 3) cur.text = (cur.text || "") + val;
+        } else if (cur.type === "DIMENSION") {
+          if (code === 2) cur.blockName = val;
+          else if (code === 1) cur.text = val;
+          else if (code === 11) cur.x = parseFloat(val) || 0;
+          else if (code === 21) cur.y = parseFloat(val) || 0;
+        } else if (cur.type === "INSERT") {
+          if (code === 2) cur.name = val;
+          else if (code === 10) cur.x = parseFloat(val) || 0;
+          else if (code === 20) cur.y = parseFloat(val) || 0;
+          else if (code === 41) cur.sx = parseFloat(val) || 1;
+          else if (code === 42) cur.sy = parseFloat(val) || 1;
+          else if (code === 50) cur.rot = (parseFloat(val) || 0) * Math.PI / 180;
+          else if (code === 66) cur.hasAttribs = parseInt(val, 10) === 1;
+        }
       }
-      if (inPoly && cur && cur.type === "VERTEX") {
-        if (code === 10) cur.x = parseFloat(val) || 0;
-        else if (code === 20) cur.y = parseFloat(val) || 0;
-        else if (code === 30) { /* ignore z */ }
-        continue;
-      }
-      if (!cur) continue;
+      pushCur();
+      if (polyEnt && polyEnt.pts.length >= 2) targetArr.push(polyEnt);
+    };
 
-      if (code === 8) cur.layer = val;
-      else if (code === 62) cur.color = parseInt(val, 10) || 7;
-      else if (cur.type === "LINE") {
-        if (code === 10) cur.x1 = parseFloat(val) || 0;
-        else if (code === 20) cur.y1 = parseFloat(val) || 0;
-        else if (code === 11) cur.x2 = parseFloat(val) || 0;
-        else if (code === 21) cur.y2 = parseFloat(val) || 0;
-      } else if (cur.type === "LWPOLYLINE") {
-        if (code === 10) cur.pts.push({ x: parseFloat(val) || 0, y: 0 });
-        else if (code === 20 && cur.pts.length) cur.pts[cur.pts.length - 1].y = parseFloat(val) || 0;
-        else if (code === 70) cur.closed = !!(parseInt(val, 10) & 1);
-      } else if (cur.type === "CIRCLE" || cur.type === "ARC") {
-        if (code === 10) cur.cx = parseFloat(val) || 0;
-        else if (code === 20) cur.cy = parseFloat(val) || 0;
-        else if (code === 40) cur.r = parseFloat(val) || 0;
-        else if (code === 50) cur.a1 = parseFloat(val) || 0;
-        else if (code === 51) cur.a2 = parseFloat(val) || 360;
-      } else if (cur.type === "TEXT" || cur.type === "MTEXT") {
-        if (code === 10) cur.x = parseFloat(val) || 0;
-        else if (code === 20) cur.y = parseFloat(val) || 0;
-        else if (code === 40) cur.h = parseFloat(val) || 150;
-        else if (code === 1 || code === 3) cur.text = (cur.text || "") + val;
+    while (i < n) {
+      const { code, val } = pairs[i];
+      if (code === 0 && val === "SECTION" && i + 1 < n && pairs[i + 1].code === 2) {
+        section = pairs[i + 1].val;
+        i += 2;
+        if (section === "TABLES") {
+          let inLayerTbl = false;
+          let curLay = null;
+          while (i < n) {
+            const p = pairs[i++];
+            if (p.code === 0 && p.val === "ENDSEC") break;
+            if (p.code === 0 && p.val === "TABLE") { inLayerTbl = false; curLay = null; }
+            else if (p.code === 2 && !curLay && p.val === "LAYER") { inLayerTbl = true; }
+            else if (p.code === 0 && p.val === "ENDTAB") {
+              if (curLay && curLay.name) layerMap.set(curLay.name.toLowerCase(), curLay);
+              inLayerTbl = false; curLay = null;
+            } else if (inLayerTbl && p.code === 0 && p.val === "LAYER") {
+              if (curLay && curLay.name) layerMap.set(curLay.name.toLowerCase(), curLay);
+              curLay = { name: "", color: 7, visible: true };
+            } else if (curLay) {
+              if (p.code === 2) curLay.name = p.val;
+              else if (p.code === 62) {
+                const c = parseInt(p.val, 10);
+                if (!isNaN(c)) {
+                  if (c < 0) curLay.visible = false;
+                  curLay.color = Math.abs(c) || 7;
+                }
+              } else if (p.code === 70) {
+                const fl = parseInt(p.val, 10) || 0;
+                if (fl & 1) curLay.visible = false;
+              }
+            }
+          }
+          if (curLay && curLay.name) layerMap.set(curLay.name.toLowerCase(), curLay);
+        } else if (section === "BLOCKS") {
+          while (i < n) {
+            const p = pairs[i];
+            if (p.code === 0 && p.val === "ENDSEC") { i++; break; }
+            if (p.code === 0 && p.val === "BLOCK") {
+              i++;
+              let bName = "", bx = 0, by = 0;
+              while (i < n && pairs[i].code !== 0) {
+                if (pairs[i].code === 2) bName = pairs[i].val;
+                else if (pairs[i].code === 10) bx = parseFloat(pairs[i].val) || 0;
+                else if (pairs[i].code === 20) by = parseFloat(pairs[i].val) || 0;
+                i++;
+              }
+              const bEnts = [];
+              readEntityList(["ENDBLK", "ENDSEC"], bEnts);
+              if (i < n && pairs[i].code === 0 && pairs[i].val === "ENDBLK") i++;
+              if (bName && bEnts.length) {
+                blockMap.set(bName, { basePoint: { x: bx, y: by }, entities: bEnts });
+              }
+            } else {
+              i++;
+            }
+          }
+        } else if (section === "ENTITIES") {
+          readEntityList(["ENDSEC"], modelEnts);
+          if (i < n && pairs[i].code === 0 && pairs[i].val === "ENDSEC") i++;
+        }
+      } else {
+        i++;
       }
     }
-    pushCur();
-    return entities;
+
+    // Detect repeated large master-plan blocks (e.g. XCLIPped sheets of Gc LOP TREN B2 / GIA CUONG LOP DUOI B2)
+    const masterBlocks = detectCadMasterBlocks(modelEnts, blockMap, false);
+
+    const buildEntitiesFn = (viewMode) => {
+      const out = [];
+      const resolveCol = (cRaw, lay, parentCol) => {
+        let c = (cRaw === undefined || cRaw === null) ? 256 : Number(cRaw);
+        if (c === 0 && parentCol) c = parentCol;
+        if (c === 256 || isNaN(c)) {
+          const li = layerMap.get(String(lay || "0").toLowerCase());
+          c = li ? li.color : 7;
+        }
+        return Math.abs(c) || 7;
+      };
+
+      const filteredTop = filterTopCadEntitiesByView(modelEnts, blockMap, masterBlocks, viewMode, false);
+
+      const flatten = (ents, xf, depth, parentCol) => {
+        if (!ents || depth > 5) return;
+        const tx = xf ? xf.tx : 0, ty = xf ? xf.ty : 0;
+        const bx = xf ? xf.bx : 0, by = xf ? xf.by : 0;
+        const sx = xf ? xf.sx : 1, sy = xf ? xf.sy : 1;
+        const rot = xf ? xf.rot : 0;
+        const cosR = Math.cos(rot), sinR = Math.sin(rot);
+        const mapPt = (px, py) => {
+          const lx = ((Number(px) || 0) - bx) * sx;
+          const ly = ((Number(py) || 0) - by) * sy;
+          return { x: tx + lx * cosR - ly * sinR, y: ty + lx * sinR + ly * cosR };
+        };
+        const scaleAvg = (Math.abs(sx) + Math.abs(sy)) * 0.5 || 1;
+
+        for (let k = 0; k < ents.length; k++) {
+          const e = ents[k];
+          if (!e || e.paperSpace) continue;
+          const lay = String(e.layer || "0");
+          const layKey = lay.toLowerCase();
+          if (layKey === "defpoints") continue;
+          const li = layerMap.get(layKey);
+          if (li && !li.visible) continue;
+          const col = resolveCol(e.color, lay, parentCol);
+
+          if (e.type === "LINE") {
+            const p1 = mapPt(e.x1, e.y1), p2 = mapPt(e.x2, e.y2);
+            out.push({ type: "LINE", x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y, color: col, layer: lay });
+          } else if (e.type === "LWPOLYLINE" || e.type === "LEADER" || e.type === "SOLID") {
+            out.push({ type: "LWPOLYLINE", pts: e.pts.map((pt) => mapPt(pt.x, pt.y)), closed: !!e.closed, color: col, layer: lay });
+          } else if (e.type === "CIRCLE") {
+            const c = mapPt(e.cx, e.cy);
+            out.push({ type: "CIRCLE", cx: c.x, cy: c.y, r: e.r * scaleAvg, color: col, layer: lay });
+          } else if (e.type === "ARC") {
+            const c = mapPt(e.cx, e.cy);
+            const rotDeg = rot * 180 / Math.PI;
+            out.push({ type: "ARC", cx: c.x, cy: c.y, r: e.r * scaleAvg, a1: (e.a1 || 0) + rotDeg, a2: (e.a2 || 360) + rotDeg, color: col, layer: lay });
+          } else if (e.type === "TEXT" || e.type === "MTEXT" || e.type === "ATTRIB") {
+            if (e.type === "ATTRIB" && (e.flags & 1)) continue;
+            const clean = cleanCadMtext(e.text);
+            if (!clean) continue;
+            const p = mapPt(e.x, e.y);
+            out.push({ type: e.type === "MTEXT" ? "MTEXT" : "TEXT", x: p.x, y: p.y, h: (e.h || 150) * scaleAvg, rot: rot + (e.rot || 0), text: clean, color: col, layer: lay });
+          } else if (e.type === "DIMENSION") {
+            if (e.blockName && blockMap.has(e.blockName)) {
+              const dblk = blockMap.get(e.blockName);
+              flatten(dblk.entities, xf, depth + 1, col);
+            } else if (e.text && e.text !== "<>") {
+              const clean = cleanCadMtext(e.text);
+              if (clean) {
+                const p = mapPt(e.x, e.y);
+                out.push({ type: "TEXT", x: p.x, y: p.y, h: 150 * scaleAvg, rot: rot, text: clean, color: col, layer: lay });
+              }
+            }
+          } else if (e.type === "INSERT" && e.name && blockMap.has(e.name)) {
+            if (/^\*paper_space/i.test(e.name)) continue;
+            const blk = blockMap.get(e.name);
+            const mp = mapPt(e.x, e.y);
+            flatten(blk.entities, {
+              tx: mp.x, ty: mp.y,
+              bx: blk.basePoint.x, by: blk.basePoint.y,
+              sx: sx * (e.sx || 1), sy: sy * (e.sy || 1),
+              rot: rot + (e.rot || 0)
+            }, depth + 1, col);
+            if (Array.isArray(e.attribs) && e.attribs.length) {
+              e.attribs.forEach((att) => {
+                if (!att || (att.flags & 1)) return;
+                const attLay = String(att.layer || lay);
+                const attLi = layerMap.get(attLay.toLowerCase());
+                if (attLi && !attLi.visible) return;
+                const clean = cleanCadMtext(att.text);
+                if (!clean) return;
+                const ap = depth === 0 ? { x: att.x, y: att.y } : mapPt(att.x, att.y);
+                out.push({ type: "TEXT", x: ap.x, y: ap.y, h: (att.h || 150) * (depth === 0 ? 1 : scaleAvg), rot: att.rot || 0, text: clean, color: resolveCol(att.color, attLay, col), layer: attLay });
+              });
+            }
+          }
+        }
+      };
+
+      flatten(filteredTop, null, 0, 7);
+      if (!out.length && filteredTop.length) {
+        layerMap.forEach((v) => { v.visible = true; });
+        flatten(filteredTop, null, 0, 7);
+      }
+      return out;
+    };
+
+    return { masterBlocks, buildEntitiesFn };
+  }
+
+  function detectCadMasterBlocks(topEnts, blockMap, isDwg) {
+    const counts = new Map();
+    (topEnts || []).forEach((e) => {
+      if (!e) return;
+      const tp = String(e.type || "").toUpperCase();
+      if (tp !== "INSERT" || !e.name) return;
+      if (e.paperSpace || e.isInPaperSpace) return;
+      const nm = String(e.name);
+      if (/^\*paper_space|khung\s*ten/i.test(nm)) return;
+      const blk = blockMap.get(nm);
+      if (!blk || !blk.entities || blk.entities.length < 80) return;
+      counts.set(nm, (counts.get(nm) || 0) + 1);
+    });
+    const masters = [];
+    counts.forEach((cnt, name) => {
+      const blk = blockMap.get(name);
+      masters.push({ name, count: cnt, entCount: blk.entities.length });
+    });
+    masters.sort((a, b) => b.entCount - a.entCount);
+    return masters;
+  }
+
+  function filterTopCadEntitiesByView(topEnts, blockMap, masterBlocks, viewMode, isDwg) {
+    if (!viewMode || viewMode === "all" || !masterBlocks || !masterBlocks.length) return topEnts;
+    const masterSet = new Set(masterBlocks.map((m) => m.name));
+    if (viewMode.startsWith("block:")) {
+      const target = viewMode.slice(6);
+      const matches = (topEnts || []).filter((e) => e && String(e.type || "").toUpperCase() === "INSERT" && String(e.name || "") === target);
+      if (!matches.length) return topEnts;
+      // Prefer instance closest to origin (0,0) as the clean master plan
+      matches.sort((a, b) => {
+        const ax = isDwg ? ((a.insertionPoint && a.insertionPoint.x) || 0) : (a.x || 0);
+        const ay = isDwg ? ((a.insertionPoint && a.insertionPoint.y) || 0) : (a.y || 0);
+        const bx = isDwg ? ((b.insertionPoint && b.insertionPoint.x) || 0) : (b.x || 0);
+        const by = isDwg ? ((b.insertionPoint && b.insertionPoint.y) || 0) : (b.y || 0);
+        return (Math.abs(ax) + Math.abs(ay)) - (Math.abs(bx) + Math.abs(by));
+      });
+      return [matches[0]];
+    }
+    // "master": keep 1 clean instance per repeated large block (closest to origin), skip duplicate XCLIPped copies & extra A3 frames
+    const hasDuplicates = masterBlocks.some((m) => m.count >= 2);
+    if (!hasDuplicates) return topEnts;
+    const bestByMaster = new Map();
+    (topEnts || []).forEach((e) => {
+      if (!e || String(e.type || "").toUpperCase() !== "INSERT" || !masterSet.has(String(e.name || ""))) return;
+      const nm = String(e.name);
+      const ex = isDwg ? ((e.insertionPoint && e.insertionPoint.x) || 0) : (e.x || 0);
+      const ey = isDwg ? ((e.insertionPoint && e.insertionPoint.y) || 0) : (e.y || 0);
+      const dist = Math.abs(ex) + Math.abs(ey);
+      const prev = bestByMaster.get(nm);
+      if (!prev || dist < prev.dist) bestByMaster.set(nm, { e, dist });
+    });
+    const kept = [];
+    bestByMaster.forEach((v) => kept.push(v.e));
+    return kept.length ? kept : topEnts;
   }
 
   function buildCadDocFromEntities(entities, fileType) {
@@ -9853,7 +10134,7 @@
   }
 
   function extractDwgEntitiesRecursive(rawEnts, blockMap, layerMap, out, xf, depth, parentColor) {
-    if (!Array.isArray(rawEnts) || depth > 3) return;
+    if (!Array.isArray(rawEnts) || depth > 5) return;
     const tx = xf ? xf.tx : 0;
     const ty = xf ? xf.ty : 0;
     const bx = xf ? (xf.bx || 0) : 0;
@@ -9922,12 +10203,28 @@
         const hRaw = Number(e.textHeight || e.height || e.capHeight) || 150;
         const tRot = rot + (Number(e.rotation) || 0);
         out.push({ type: tp === "MTEXT" ? "MTEXT" : "TEXT", x: p.x, y: p.y, h: hRaw * scaleAvg, rot: tRot, text: rawTxt, color: col, layer: lay });
+      } else if (tp === "LEADER" && Array.isArray(e.vertices) && e.vertices.length >= 2) {
+        out.push({
+          type: "LWPOLYLINE",
+          pts: e.vertices.map((v) => mapPt(v.x, v.y)),
+          closed: false, color: col, layer: lay
+        });
+      } else if (tp === "SOLID" && e.corner1 && e.corner2 && e.corner3) {
+        const pts = [mapPt(e.corner1.x, e.corner1.y), mapPt(e.corner2.x, e.corner2.y), mapPt(e.corner3.x, e.corner3.y)];
+        if (e.corner4) pts.push(mapPt(e.corner4.x, e.corner4.y));
+        out.push({ type: "LWPOLYLINE", pts, closed: true, color: col, layer: lay });
       } else if (tp === "DIMENSION") {
-        const dimTxt = cleanCadMtext(e.text);
-        if (dimTxt && dimTxt !== "<>") {
-          const ptRaw = e.textPoint || e.definitionPoint || { x: 0, y: 0 };
-          const p = mapPt(ptRaw.x, ptRaw.y);
-          out.push({ type: "TEXT", x: p.x, y: p.y, h: 150 * scaleAvg, text: dimTxt, color: col, layer: lay });
+        const dimBlkName = e.name || e.blockName || "";
+        if (dimBlkName && blockMap && blockMap.has(dimBlkName)) {
+          const dblk = blockMap.get(dimBlkName);
+          extractDwgEntitiesRecursive(dblk.entities, blockMap, layerMap, out, xf, depth + 1, col);
+        } else {
+          const dimTxt = cleanCadMtext(e.text);
+          if (dimTxt && dimTxt !== "<>") {
+            const ptRaw = e.textPoint || e.definitionPoint || { x: 0, y: 0 };
+            const p = mapPt(ptRaw.x, ptRaw.y);
+            out.push({ type: "TEXT", x: p.x, y: p.y, h: 150 * scaleAvg, text: dimTxt, color: col, layer: lay });
+          }
         }
       } else if (tp === "INSERT" && e.name && blockMap && blockMap.has(e.name)) {
         const bname = String(e.name);
@@ -10003,29 +10300,74 @@
       });
 
       const rawEnts = (db && Array.isArray(db.entities)) ? db.entities : [];
-      const out = [];
-      extractDwgEntitiesRecursive(rawEnts, blockMap, layerMap, out, null, 0, 7);
-      // Fallback: if all layers appeared off in a quirky DWG, retry ignoring off-layer filter
-      if (!out.length && rawEnts.length) {
-        layerMap.forEach((v) => { v.visible = true; });
-        extractDwgEntitiesRecursive(rawEnts, blockMap, layerMap, out, null, 0, 7);
-      }
-      if (!out.length) throw new Error("Bản vẽ DWG (" + verLabel + ") không có đối tượng 2D đọc được trực tiếp");
-      return out;
+      const masterBlocks = detectCadMasterBlocks(rawEnts, blockMap, true);
+      const buildEntitiesFn = (viewMode) => {
+        const filteredTop = filterTopCadEntitiesByView(rawEnts, blockMap, masterBlocks, viewMode, true);
+        const out = [];
+        extractDwgEntitiesRecursive(filteredTop, blockMap, layerMap, out, null, 0, 7);
+        if (!out.length && filteredTop.length) {
+          layerMap.forEach((v) => { v.visible = true; });
+          extractDwgEntitiesRecursive(filteredTop, blockMap, layerMap, out, null, 0, 7);
+        }
+        return out;
+      };
+      return { masterBlocks, buildEntitiesFn };
     } catch (err) {
       throw new Error("Không giải mã trực tiếp được file DWG (" + verLabel + ") trên trình duyệt (" + (err && err.message ? err.message : "cần mạng tải WASM") + "). Mẹo nhanh 3 giây: mở trong AutoCAD → Save As → chọn AutoCAD 2013 DXF (.dxf) rồi nạp lại — mở tức thì 100% offline & chuẩn tỉ lệ 1:1 mm!");
     }
   }
 
+  function updateCadBlockSelectorUi() {
+    const sel = $("cadBlockSelect");
+    if (!sel) return;
+    if (!cadRawSource || !cadRawSource.masterBlocks || !cadRawSource.masterBlocks.length) {
+      sel.style.display = "none";
+      sel.innerHTML = "";
+      return;
+    }
+    const opts = [];
+    const hasDup = cadRawSource.masterBlocks.some((m) => m.count >= 2);
+    if (hasDup || cadRawSource.masterBlocks.length >= 2) {
+      opts.push('<option value="master">📐 Mặt bằng gốc (không chồng)</option>');
+    }
+    cadRawSource.masterBlocks.forEach((m) => {
+      opts.push('<option value="block:' + escapeHtml(m.name) + '">🔹 Chỉ: ' + escapeHtml(m.name) + '</option>');
+    });
+    opts.push('<option value="all">🗂️ Tất cả Block (toàn file)</option>');
+    sel.innerHTML = opts.join("");
+    sel.value = cadRawSource.mode || "master";
+    sel.style.display = "inline-block";
+  }
+
+  function applyCadViewMode(viewMode) {
+    if (!cadRawSource) return;
+    cadRawSource.mode = viewMode || "master";
+    const entities = cadRawSource.buildEntitiesFn(cadRawSource.mode);
+    const parsed = buildCadDocFromEntities(entities, cadRawSource.fileType);
+    cadDoc = parsed;
+    pdfTextCache = parsed.texts.slice();
+    state.mmPerWorldPx = parsed.mmPerWorldPx;
+    state.scaleSource = "CAD " + cadRawSource.fileType.toUpperCase() + " 1:1 mm";
+    renderCadBase();
+    updateScaleStrip();
+    zoomFit();
+    renderAll();
+    const label = cadRawSource.mode.startsWith("block:") ? cadRawSource.mode.slice(6) : (cadRawSource.mode === "master" ? "Mặt bằng gốc (không chồng)" : "Toàn file CAD");
+    showToast("📐 Đã chuyển khung CAD: " + label + " (" + parsed.entities.length + " nét, " + parsed.texts.length + " chữ)", 3500);
+  }
+
   async function loadCadBufferInternal(arrayBuf, fileName, fileType, opts) {
     const o = opts || {};
-    let entities = [];
+    let src = null;
     if (fileType === "dxf") {
       const txt = new TextDecoder("utf-8", { fatal: false }).decode(new Uint8Array(arrayBuf));
-      entities = parseDxfText(txt);
+      src = parseDxfSource(txt);
     } else {
-      entities = await parseDwgViaWasm(arrayBuf);
+      src = await parseDwgViaWasm(arrayBuf);
     }
+    const defaultMode = (src.masterBlocks && src.masterBlocks.some((m) => m.count >= 2)) ? "master" : "all";
+    cadRawSource = { fileType, fileName, mode: defaultMode, masterBlocks: src.masterBlocks || [], buildEntitiesFn: src.buildEntitiesFn };
+    const entities = cadRawSource.buildEntitiesFn(defaultMode);
     const parsed = buildCadDocFromEntities(entities, fileType);
     cadDoc = parsed;
     pdfDoc = null;
@@ -10053,13 +10395,17 @@
     $("pdfNameChip").textContent = fileName;
     $("pdfNameChip").title = fileName;
     $("btnPdfText").textContent = "Đổi file";
+    updateCadBlockSelectorUi();
     renderCadBase();
     updateDarkBtn();
     updateScaleStrip();
     zoomFit();
     renderAll();
     persistStateNow({ pushCloudNow: false });
-    showToast("✅ Đã nạp bản vẽ " + fileType.toUpperCase() + " (" + parsed.entities.length + " nét CAD, " + parsed.texts.length + " chữ · tỉ lệ 1:1 mm)!", 4200);
+    const extraNote = (defaultMode === "master" && cadRawSource.masterBlocks.length)
+      ? (" · Đã lọc chống chồng (" + cadRawSource.masterBlocks.length + " mặt bằng gốc — đổi ở góc trên phải)")
+      : "";
+    showToast("✅ Đã nạp bản vẽ " + fileType.toUpperCase() + " (" + parsed.entities.length + " nét CAD, " + parsed.texts.length + " chữ · 1:1 mm)" + extraNote, 5000);
   }
 
   // =========================================================================
@@ -10704,7 +11050,7 @@
       e.preventDefault();
       $("dropOverlay").classList.remove("is-open");
       const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-      if (f && (f.type === "application/pdf" || /\.(pdf|dwg|dxf)$/i.test(f.name))) handlePdfFile(f);
+      if (f && (f.type === "application/pdf" || /\.(pdf|dwg|dxf|dfx)$/i.test(f.name))) handlePdfFile(f);
     });
 
     // Top bar
@@ -11257,6 +11603,7 @@
     $("btnLegendClose").addEventListener("click", () => {
       state.showLegend = false; renderLegend(); markDirty(true);
     });
+    if ($("cadBlockSelect")) $("cadBlockSelect").addEventListener("change", (e) => applyCadViewMode(e.target.value));
     $("btnDarkToggle").addEventListener("click", () => {
       state.darkCad = !state.darkCad;
       state.blendMode = state.darkCad ? "screen" : "multiply";
@@ -11817,7 +12164,7 @@
 
   // Expose safe read/debug API for automated QA agents
   window.__HORIZON_DEBUG__ = {
-    version: "2.0.33",
+    version: "2.0.35",
     getSpotlightTargets: () => spotlightTargets.slice(),
     openExternalCrewModal,
     calcExternalCrewMetrics,

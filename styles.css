@@ -2883,3 +2883,4 @@ body.dark-cad #pdfHiResCanvas {
   color: #fbbf24;
   font-weight: 600;
 }
+@media print { #cadBlockSelect { display: none !important; } }
