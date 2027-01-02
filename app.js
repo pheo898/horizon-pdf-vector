@@ -7657,7 +7657,7 @@
 
   const GUIDE_SECTIONS = {
     overview:
-      '<h4>1. Giới thiệu Horizon PDF Vector v2.0.35</h4>' +
+      '<h4>1. Giới thiệu Horizon PDF Vector v2.0.36</h4>' +
       '<p>Ứng dụng chạy trực tiếp trên trình duyệt (PC, Galaxy Note/S Pen, iPhone/iPad) — không cần cài đặt, dữ liệu lưu riêng theo từng file PDF và có thể đồng bộ nhiều máy qua Supabase Cloud.</p>' +
       '<h4>2. Phân quyền theo 6 Phòng ban (🔐 góc trên phải)</h4>' +
       '<ul>' +
@@ -9480,6 +9480,7 @@
       .replace(/%%c/gi, "Ø")
       .replace(/%%d/gi, "°")
       .replace(/%%p/gi, "±")
+      .replace(/%%[uo]/gi, "")
       .replace(/\s+/g, " ")
       .trim();
   }
@@ -9614,9 +9615,13 @@
         } else if (cur.type === "TEXT" || cur.type === "MTEXT" || cur.type === "ATTRIB") {
           if (code === 10) cur.x = parseFloat(val) || 0;
           else if (code === 20) cur.y = parseFloat(val) || 0;
-          else if (code === 40) cur.h = parseFloat(val) || 150;
+          else if (code === 11) cur.ax = parseFloat(val) || 0;
+          else if (code === 21) cur.ay = parseFloat(val) || 0;
+          else if (code === 40) cur.h = parseFloat(val) || 200;
           else if (code === 50) cur.rot = (parseFloat(val) || 0) * Math.PI / 180;
           else if (code === 70) cur.flags = parseInt(val, 10) || 0;
+          else if (code === 72) cur.halign = parseInt(val, 10) || 0;
+          else if (code === 73 || code === 74) cur.valign = parseInt(val, 10) || 0;
           else if (code === 1 || code === 3) cur.text = (cur.text || "") + val;
         } else if (cur.type === "DIMENSION") {
           if (code === 2) cur.blockName = val;
@@ -9760,8 +9765,10 @@
             if (e.type === "ATTRIB" && (e.flags & 1)) continue;
             const clean = cleanCadMtext(e.text);
             if (!clean) continue;
-            const p = mapPt(e.x, e.y);
-            out.push({ type: e.type === "MTEXT" ? "MTEXT" : "TEXT", x: p.x, y: p.y, h: (e.h || 150) * scaleAvg, rot: rot + (e.rot || 0), text: clean, color: col, layer: lay });
+            const ha = e.halign || 0, va = e.valign || 0;
+            const useAlign = (ha !== 0 || va !== 0) && e.ax !== undefined && e.ay !== undefined;
+            const p = mapPt(useAlign ? e.ax : e.x, useAlign ? e.ay : e.y);
+            out.push({ type: e.type === "MTEXT" ? "MTEXT" : "TEXT", x: p.x, y: p.y, h: (e.h || 200) * scaleAvg, rot: rot + (e.rot || 0), halign: ha, valign: va, text: clean, color: col, layer: lay });
           } else if (e.type === "DIMENSION") {
             if (e.blockName && blockMap.has(e.blockName)) {
               const dblk = blockMap.get(e.blockName);
@@ -9791,8 +9798,12 @@
                 if (attLi && !attLi.visible) return;
                 const clean = cleanCadMtext(att.text);
                 if (!clean) return;
-                const ap = depth === 0 ? { x: att.x, y: att.y } : mapPt(att.x, att.y);
-                out.push({ type: "TEXT", x: ap.x, y: ap.y, h: (att.h || 150) * (depth === 0 ? 1 : scaleAvg), rot: att.rot || 0, text: clean, color: resolveCol(att.color, attLay, col), layer: attLay });
+                const ha = att.halign || 0, va = att.valign || 0;
+                const useAlign = (ha !== 0 || va !== 0) && att.ax !== undefined && att.ay !== undefined;
+                const rx = useAlign ? att.ax : att.x;
+                const ry = useAlign ? att.ay : att.y;
+                const ap = depth === 0 ? { x: rx, y: ry } : mapPt(rx, ry);
+                out.push({ type: "TEXT", x: ap.x, y: ap.y, h: (att.h || 200) * (depth === 0 ? 1 : scaleAvg), rot: (depth === 0 ? 0 : rot) + (att.rot || 0), halign: ha, valign: va, text: clean, color: resolveCol(att.color, attLay, col), layer: attLay });
               });
             }
           }
@@ -9847,14 +9858,32 @@
         const by = isDwg ? ((b.insertionPoint && b.insertionPoint.y) || 0) : (b.y || 0);
         return (Math.abs(ax) + Math.abs(ay)) - (Math.abs(bx) + Math.abs(by));
       });
-      return [matches[0]];
+      const chosen = [matches[0]];
+      const tNorm = target.toLowerCase();
+      const wantTop = /tren|trên|top/.test(tNorm);
+      const wantBot = /duoi|dưới|bot/.test(tNorm);
+      (topEnts || []).forEach((e) => {
+        if (!e) return;
+        const tp = String(e.type || "").toUpperCase();
+        if (tp !== "TEXT" && tp !== "MTEXT") return;
+        const txt = cleanCadMtext(e.text !== undefined ? e.text : e.contents).toLowerCase();
+        if (!txt) return;
+        if (wantTop && !(/dưới|duoi|bottom/.test(txt))) chosen.push(e);
+        else if (wantBot && !(/trên|tren|top/.test(txt))) chosen.push(e);
+        else if (!wantTop && !wantBot) chosen.push(e);
+      });
+      return chosen;
     }
-    // "master": keep 1 clean instance per repeated large block (closest to origin), skip duplicate XCLIPped copies & extra A3 frames
+    // "master": keep 1 clean instance per repeated large block (closest to origin) + all top-level TEXT/MTEXT drawing titles
     const hasDuplicates = masterBlocks.some((m) => m.count >= 2);
     if (!hasDuplicates) return topEnts;
     const bestByMaster = new Map();
+    const topTexts = [];
     (topEnts || []).forEach((e) => {
-      if (!e || String(e.type || "").toUpperCase() !== "INSERT" || !masterSet.has(String(e.name || ""))) return;
+      if (!e) return;
+      const tp = String(e.type || "").toUpperCase();
+      if (tp === "TEXT" || tp === "MTEXT") { topTexts.push(e); return; }
+      if (tp !== "INSERT" || !masterSet.has(String(e.name || ""))) return;
       const nm = String(e.name);
       const ex = isDwg ? ((e.insertionPoint && e.insertionPoint.x) || 0) : (e.x || 0);
       const ey = isDwg ? ((e.insertionPoint && e.insertionPoint.y) || 0) : (e.y || 0);
@@ -9864,6 +9893,7 @@
     });
     const kept = [];
     bestByMaster.forEach((v) => kept.push(v.e));
+    topTexts.forEach((t) => kept.push(t));
     return kept.length ? kept : topEnts;
   }
 
@@ -9995,9 +10025,12 @@
         if (!txt) continue;
         const px = tx(e.x), py = ty(e.y);
         if (px < -180 || px > cw + 180 || py < -40 || py > ch + 40) continue;
-        const fs = Math.min(28, rawFs);
+        const fs = Math.min(72, rawFs);
         ctx.fillStyle = col;
         ctx.font = fs.toFixed(1) + "px sans-serif";
+        const ha = e.halign || 0, va = e.valign || 0;
+        ctx.textAlign = (ha === 1 || ha === 4) ? "center" : (ha === 2 ? "right" : "left");
+        ctx.textBaseline = (ha === 4 || va === 2) ? "middle" : (va === 3 ? "top" : "alphabetic");
         if (e.rot && Math.abs(e.rot) > 0.02) {
           ctx.save();
           ctx.translate(px, py);
@@ -10198,11 +10231,15 @@
         if (tp === "ATTRIB" && ((typeof e.flags === "number" && (e.flags & 1)) || e.invisible)) continue;
         const rawTxt = cleanCadMtext(e.text !== undefined ? e.text : e.contents);
         if (!rawTxt) continue;
-        const ptRaw = e.startPoint || e.insertionPoint || e.position || { x: 0, y: 0 };
+        const ha = Number(e.halign !== undefined ? e.halign : (e.horizontalAlignment || 0)) || 0;
+        const va = Number(e.valign !== undefined ? e.valign : (e.verticalAlignment || 0)) || 0;
+        const endPt = e.endPoint || e.alignmentPoint || e.secondAlignmentPoint;
+        const startPt = e.startPoint || e.insertionPoint || e.position;
+        const ptRaw = ((ha !== 0 || va !== 0) && endPt && (isFinite(endPt.x) && isFinite(endPt.y))) ? endPt : (startPt || endPt || { x: 0, y: 0 });
         const p = mapPt(ptRaw.x, ptRaw.y);
-        const hRaw = Number(e.textHeight || e.height || e.capHeight) || 150;
+        const hRaw = Number(e.textHeight || e.height || e.capHeight || (e.text && e.text.height)) || 220;
         const tRot = rot + (Number(e.rotation) || 0);
-        out.push({ type: tp === "MTEXT" ? "MTEXT" : "TEXT", x: p.x, y: p.y, h: hRaw * scaleAvg, rot: tRot, text: rawTxt, color: col, layer: lay });
+        out.push({ type: tp === "MTEXT" ? "MTEXT" : "TEXT", x: p.x, y: p.y, h: hRaw * scaleAvg, rot: tRot, halign: ha, valign: va, text: rawTxt, color: col, layer: lay });
       } else if (tp === "LEADER" && Array.isArray(e.vertices) && e.vertices.length >= 2) {
         out.push({
           type: "LWPOLYLINE",
@@ -10251,11 +10288,15 @@
             if (attLinfo && !attLinfo.visible) continue;
             const attTxt = cleanCadMtext(att.text !== undefined ? att.text : att.contents);
             if (!attTxt) continue;
-            const aptRaw = att.startPoint || att.insertionPoint || att.position || insPt;
+            const ha = Number(att.halign !== undefined ? att.halign : (att.horizontalAlignment || 0)) || 0;
+            const va = Number(att.valign !== undefined ? att.valign : (att.verticalAlignment || 0)) || 0;
+            const endPt = att.endPoint || att.alignmentPoint || att.secondAlignmentPoint;
+            const startPt = att.startPoint || att.insertionPoint || att.position;
+            const aptRaw = ((ha !== 0 || va !== 0) && endPt && (isFinite(endPt.x) && isFinite(endPt.y))) ? endPt : (startPt || endPt || insPt);
             const ap = depth === 0 ? { x: Number(aptRaw.x) || 0, y: Number(aptRaw.y) || 0 } : mapPt(aptRaw.x, aptRaw.y);
-            const ah = Number(att.textHeight || att.height) || 150;
+            const ah = Number(att.textHeight || att.height || att.capHeight || (att.text && att.text.height)) || 220;
             const acol = resolveCadColor(att.colorIndex, attLay, layerMap, col);
-            out.push({ type: "TEXT", x: ap.x, y: ap.y, h: ah * (depth === 0 ? 1 : scaleAvg), rot: Number(att.rotation) || 0, text: attTxt, color: acol, layer: attLay });
+            out.push({ type: "TEXT", x: ap.x, y: ap.y, h: ah * (depth === 0 ? 1 : scaleAvg), rot: (depth === 0 ? 0 : rot) + (Number(att.rotation) || 0), halign: ha, valign: va, text: attTxt, color: acol, layer: attLay });
           }
         }
       }
@@ -12164,7 +12205,7 @@
 
   // Expose safe read/debug API for automated QA agents
   window.__HORIZON_DEBUG__ = {
-    version: "2.0.35",
+    version: "2.0.36",
     getSpotlightTargets: () => spotlightTargets.slice(),
     openExternalCrewModal,
     calcExternalCrewMetrics,
