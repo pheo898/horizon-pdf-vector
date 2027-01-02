@@ -7655,7 +7655,7 @@
 
   const GUIDE_SECTIONS = {
     overview:
-      '<h4>1. Giới thiệu Horizon PDF Vector v2.0.32</h4>' +
+      '<h4>1. Giới thiệu Horizon PDF Vector v2.0.33</h4>' +
       '<p>Ứng dụng chạy trực tiếp trên trình duyệt (PC, Galaxy Note/S Pen, iPhone/iPad) — không cần cài đặt, dữ liệu lưu riêng theo từng file PDF và có thể đồng bộ nhiều máy qua Supabase Cloud.</p>' +
       '<h4>2. Phân quyền theo 6 Phòng ban (🔐 góc trên phải)</h4>' +
       '<ul>' +
@@ -9717,7 +9717,15 @@
         const fs = Math.min(28, rawFs);
         ctx.fillStyle = col;
         ctx.font = fs.toFixed(1) + "px sans-serif";
-        ctx.fillText(txt, px, py);
+        if (e.rot && Math.abs(e.rot) > 0.02) {
+          ctx.save();
+          ctx.translate(px, py);
+          ctx.rotate(-e.rot);
+          ctx.fillText(txt, 0, 0);
+          ctx.restore();
+        } else {
+          ctx.fillText(txt, px, py);
+        }
       }
     }
     ctx.restore();
@@ -9902,12 +9910,18 @@
           a2: (e.endAngle || Math.PI * 2) * 180 / Math.PI + rotDeg,
           color: col, layer: lay
         });
-      } else if ((tp === "TEXT" || tp === "MTEXT" || tp === "ATTRIB" || tp === "ATTDEF")) {
+      } else if (tp === "ATTDEF") {
+        // AutoCAD ATTDEF inside blocks are template placeholders (e.g., Ø1 / 10a200 / 555a333) — never draw!
+        continue;
+      } else if (tp === "TEXT" || tp === "MTEXT" || tp === "ATTRIB") {
+        if (tp === "ATTRIB" && ((typeof e.flags === "number" && (e.flags & 1)) || e.invisible)) continue;
         const rawTxt = cleanCadMtext(e.text !== undefined ? e.text : e.contents);
         if (!rawTxt) continue;
         const ptRaw = e.startPoint || e.insertionPoint || e.position || { x: 0, y: 0 };
         const p = mapPt(ptRaw.x, ptRaw.y);
-        out.push({ type: tp === "MTEXT" ? "MTEXT" : "TEXT", x: p.x, y: p.y, h: (e.textHeight || e.height || 180) * scaleAvg, text: rawTxt, color: col, layer: lay });
+        const hRaw = Number(e.textHeight || e.height || e.capHeight) || 150;
+        const tRot = rot + (Number(e.rotation) || 0);
+        out.push({ type: tp === "MTEXT" ? "MTEXT" : "TEXT", x: p.x, y: p.y, h: hRaw * scaleAvg, rot: tRot, text: rawTxt, color: col, layer: lay });
       } else if (tp === "DIMENSION") {
         const dimTxt = cleanCadMtext(e.text);
         if (dimTxt && dimTxt !== "<>") {
@@ -9930,6 +9944,23 @@
           rot: rot + (e.rotation || 0)
         };
         extractDwgEntitiesRecursive(blk.entities, blockMap, layerMap, out, childXf, depth + 1, col);
+        // Render real visible ATTRIB values attached to this INSERT (already in parent/world space)
+        if (Array.isArray(e.attribs) && e.attribs.length) {
+          for (let ai = 0; ai < e.attribs.length; ai++) {
+            const att = e.attribs[ai];
+            if (!att || att.invisible || (typeof att.flags === "number" && (att.flags & 1))) continue;
+            const attLay = String(att.layer || lay);
+            const attLinfo = layerMap && layerMap.get(attLay.toLowerCase());
+            if (attLinfo && !attLinfo.visible) continue;
+            const attTxt = cleanCadMtext(att.text !== undefined ? att.text : att.contents);
+            if (!attTxt) continue;
+            const aptRaw = att.startPoint || att.insertionPoint || att.position || insPt;
+            const ap = depth === 0 ? { x: Number(aptRaw.x) || 0, y: Number(aptRaw.y) || 0 } : mapPt(aptRaw.x, aptRaw.y);
+            const ah = Number(att.textHeight || att.height) || 150;
+            const acol = resolveCadColor(att.colorIndex, attLay, layerMap, col);
+            out.push({ type: "TEXT", x: ap.x, y: ap.y, h: ah * (depth === 0 ? 1 : scaleAvg), rot: Number(att.rotation) || 0, text: attTxt, color: acol, layer: attLay });
+          }
+        }
       }
     }
   }
@@ -11786,7 +11817,7 @@
 
   // Expose safe read/debug API for automated QA agents
   window.__HORIZON_DEBUG__ = {
-    version: "2.0.32",
+    version: "2.0.33",
     getSpotlightTargets: () => spotlightTargets.slice(),
     openExternalCrewModal,
     calcExternalCrewMetrics,
