@@ -96,7 +96,7 @@ Hãy chỉ sửa đúng file/khối liên quan (hoặc đưa patch rõ ràng) ch
 - **Tích hợp đầy đủ trong tab `👷 Công nhật`:** hiển thị bảng tổ tuyển ngoài kèm cặp ảnh Vào/Tan ca, đẩy 1 chạm sang phiếu năng suất, **📋 Copy Zalo tổ ngoài** và **⬇️ CSV tổ ngoài**.
 
 
-## Cập nhật v2.0.30 — Chế độ Làm nổi bật Lớp & Tự khoanh sáng Cấu kiện trên PDF (Layer Spotlight)
+## Cập nhật v2.0.31 — Chế độ Làm nổi bật Lớp & Tự khoanh sáng Cấu kiện trên PDF (Layer Spotlight)
 - **Tự động làm nổi bật khi bấm vào tab lớp Nghiệm thu (`🔦 Nổi bật`):** làm mờ toàn bộ các lớp khác xuống 14% và phát sáng các vùng/ghim thuộc lớp đang chọn.
 - **Tự quét & khoanh sáng ký hiệu cấu kiện trực tiếp trên bản vẽ PDF vector:** lớp *Thép chờ vách, cột* tự khoanh sáng `SW, W250, C1..C99, V1..V99, CORE`; lớp *Hố H1/H2* tự khoanh sáng `H1, H2, HỐ THU, PIT`; hỗ trợ nút **🔍 Từ khóa** để tùy biến từ khóa CAD riêng cho từng lớp.
 - **Tương tác 1 chạm tạo ghim lỗi & điều hướng nhanh (`#layerFocusBar`):** bấm trực tiếp vào bất kỳ cấu kiện đang phát sáng nào trên PDF để mở ngay ô ghi chú kèm sẵn mã cấu kiện (VD: `[H2] `, `[SW-1] `) và chụp ảnh hiện trường; dùng `◀ / ▶` để nhảy lần lượt và `🎯 Xem hết` để zoom toàn bộ lớp.

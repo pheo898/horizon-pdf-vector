@@ -7655,7 +7655,7 @@
 
   const GUIDE_SECTIONS = {
     overview:
-      '<h4>1. Giới thiệu Horizon PDF Vector v2.0.23</h4>' +
+      '<h4>1. Giới thiệu Horizon PDF Vector v2.0.31</h4>' +
       '<p>Ứng dụng chạy trực tiếp trên trình duyệt (PC, Galaxy Note/S Pen, iPhone/iPad) — không cần cài đặt, dữ liệu lưu riêng theo từng file PDF và có thể đồng bộ nhiều máy qua Supabase Cloud.</p>' +
       '<h4>2. Phân quyền theo 6 Phòng ban (🔐 góc trên phải)</h4>' +
       '<ul>' +
@@ -9703,6 +9703,147 @@
     renderCadToCtx(ctx, effectiveScale, effectiveScale, state.view.panX * dpr, state.view.panY * dpr, !!state.darkCad);
   }
 
+  let cachedLibreDwg = null;
+  let cachedDwgFileType = { DWG: 0 };
+
+  async function resolveVerifiedWasmDir(pkgBase) {
+    const relPaths = [
+      "/wasm/libredwg-web.wasm",
+      "/dist/libredwg-web.wasm",
+      "/wasm/libredwg.wasm",
+      "/dist/libredwg.wasm"
+    ];
+    let lastErr = "";
+    for (const rel of relPaths) {
+      const url = pkgBase + rel;
+      try {
+        const res = await fetch(url, { mode: "cors", cache: "force-cache" });
+        if (!res.ok) { lastErr = "HTTP " + res.status; continue; }
+        const buf = await res.arrayBuffer();
+        const head = new Uint8Array(buf.slice(0, 4));
+        if (head[0] === 0x00 && head[1] === 0x61 && head[2] === 0x73 && head[3] === 0x6d) {
+          return { wasmUrl: url, dirNoSlash: url.replace(/\/[^/]+$/, "") };
+        }
+        lastErr = "Không phải WASM hợp lệ";
+      } catch (e) {
+        lastErr = (e && e.message) ? e.message : "Lỗi mạng";
+      }
+    }
+    throw new Error("Không tải được file WASM từ CDN (" + lastErr + ")");
+  }
+
+  async function getLibreDwgInstance() {
+    if (cachedLibreDwg) return { lib: cachedLibreDwg, Dwg_File_Type: cachedDwgFileType };
+    const pkgBase = "https://cdn.jsdelivr.net/npm/@mlightcad/libredwg-web";
+    const { wasmUrl, dirNoSlash } = await resolveVerifiedWasmDir(pkgBase);
+    const dirWithSlash = dirNoSlash + "/";
+
+    const modUrls = [
+      pkgBase + "/dist/libredwg-web.js",
+      "https://cdn.jsdelivr.net/npm/@mlightcad/libredwg-web/+esm"
+    ];
+    let mod = null;
+    let modErr = "";
+    for (const mu of modUrls) {
+      try {
+        mod = await import(mu);
+        if (mod && (mod.LibreDwg || (mod.default && mod.default.LibreDwg))) break;
+      } catch (e) {
+        modErr = (e && e.message) ? e.message : String(e);
+      }
+    }
+    const LibreDwg = mod && (mod.LibreDwg || (mod.default && mod.default.LibreDwg));
+    const Dwg_File_Type = (mod && (mod.Dwg_File_Type || (mod.default && mod.default.Dwg_File_Type))) || { DWG: 0 };
+    if (!LibreDwg) throw new Error("Không nạp được module LibreDwg (" + (modErr || "lỗi import ESM") + ")");
+
+    const createArgs = [dirNoSlash, dirWithSlash, wasmUrl, undefined];
+    let lib = null;
+    let createErr = "";
+    for (const arg of createArgs) {
+      try {
+        lib = arg === undefined ? await LibreDwg.create() : await LibreDwg.create(arg);
+        if (lib && typeof lib.dwg_read_data === "function") break;
+      } catch (e) {
+        createErr = (e && e.message) ? e.message : String(e);
+      }
+    }
+    if (!lib) throw new Error("Khởi tạo WASM thất bại: " + createErr);
+    cachedLibreDwg = lib;
+    cachedDwgFileType = Dwg_File_Type;
+    return { lib, Dwg_File_Type };
+  }
+
+  function extractDwgEntitiesRecursive(rawEnts, blockMap, out, xf, depth) {
+    if (!Array.isArray(rawEnts) || depth > 3) return;
+    const tx = xf ? xf.tx : 0;
+    const ty = xf ? xf.ty : 0;
+    const sx = xf ? xf.sx : 1;
+    const sy = xf ? xf.sy : 1;
+    const rot = xf ? xf.rot : 0;
+    const cosR = Math.cos(rot);
+    const sinR = Math.sin(rot);
+    const mapPt = (px, py) => {
+      const lx = (Number(px) || 0) * sx;
+      const ly = (Number(py) || 0) * sy;
+      return {
+        x: tx + lx * cosR - ly * sinR,
+        y: ty + lx * sinR + ly * cosR
+      };
+    };
+    const scaleAvg = (Math.abs(sx) + Math.abs(sy)) * 0.5 || 1;
+
+    for (let i = 0; i < rawEnts.length; i++) {
+      const e = rawEnts[i];
+      if (!e || !e.type) continue;
+      const tp = String(e.type).toUpperCase();
+      const col = e.colorIndex || 7;
+      const lay = e.layer || "0";
+
+      if (tp === "LINE" && e.startPoint && e.endPoint) {
+        const p1 = mapPt(e.startPoint.x, e.startPoint.y);
+        const p2 = mapPt(e.endPoint.x, e.endPoint.y);
+        out.push({ type: "LINE", x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y, color: col, layer: lay });
+      } else if ((tp === "LWPOLYLINE" || tp === "POLYLINE" || tp === "2DPOLYLINE" || tp === "3DPOLYLINE") && Array.isArray(e.vertices) && e.vertices.length >= 2) {
+        out.push({
+          type: "LWPOLYLINE",
+          pts: e.vertices.map((v) => mapPt(v.x, v.y)),
+          closed: !!(e.flag & 1 || e.closed),
+          color: col, layer: lay
+        });
+      } else if (tp === "CIRCLE" && e.center && e.radius > 0) {
+        const c = mapPt(e.center.x, e.center.y);
+        out.push({ type: "CIRCLE", cx: c.x, cy: c.y, r: e.radius * scaleAvg, color: col, layer: lay });
+      } else if (tp === "ARC" && e.center && e.radius > 0) {
+        const c = mapPt(e.center.x, e.center.y);
+        const rotDeg = rot * 180 / Math.PI;
+        out.push({
+          type: "ARC", cx: c.x, cy: c.y, r: e.radius * scaleAvg,
+          a1: (e.startAngle || 0) * 180 / Math.PI + rotDeg,
+          a2: (e.endAngle || Math.PI * 2) * 180 / Math.PI + rotDeg,
+          color: col, layer: lay
+        });
+      } else if ((tp === "TEXT" || tp === "MTEXT" || tp === "ATTRIB" || tp === "ATTDEF") && (e.text || e.contents)) {
+        const ptRaw = e.startPoint || e.insertionPoint || e.position || { x: 0, y: 0 };
+        const p = mapPt(ptRaw.x, ptRaw.y);
+        out.push({ type: tp === "MTEXT" ? "MTEXT" : "TEXT", x: p.x, y: p.y, h: (e.textHeight || e.height || 180) * scaleAvg, text: e.text || e.contents || "", color: col, layer: lay });
+      } else if (tp === "DIMENSION" && e.text && e.text !== "<>") {
+        const ptRaw = e.textPoint || e.definitionPoint || { x: 0, y: 0 };
+        const p = mapPt(ptRaw.x, ptRaw.y);
+        out.push({ type: "TEXT", x: p.x, y: p.y, h: 160 * scaleAvg, text: e.text, color: col, layer: lay });
+      } else if (tp === "INSERT" && e.name && blockMap && blockMap.has(e.name)) {
+        const insPt = e.insertionPoint || { x: 0, y: 0 };
+        const mp = mapPt(insPt.x, insPt.y);
+        const childXf = {
+          tx: mp.x, ty: mp.y,
+          sx: sx * (e.xScale || 1),
+          sy: sy * (e.yScale || 1),
+          rot: rot + (e.rotation || 0)
+        };
+        extractDwgEntitiesRecursive(blockMap.get(e.name), blockMap, out, childXf, depth + 1);
+      }
+    }
+  }
+
   async function parseDwgViaWasm(arrayBuf) {
     const header = new TextDecoder("ascii").decode(new Uint8Array(arrayBuf.slice(0, 6)));
     const verMap = {
@@ -9711,34 +9852,24 @@
     };
     const verLabel = verMap[header] || header || "DWG";
     try {
-      const mod = await import("https://cdn.jsdelivr.net/npm/@mlightcad/libredwg-web/+esm");
-      const LibreDwg = mod.LibreDwg || (mod.default && mod.default.LibreDwg);
-      const Dwg_File_Type = mod.Dwg_File_Type || (mod.default && mod.default.Dwg_File_Type) || { DWG: 0 };
-      if (!LibreDwg) throw new Error("Không tải được bộ giải mã DWG WASM");
-      const lib = await LibreDwg.create("https://cdn.jsdelivr.net/npm/@mlightcad/libredwg-web/wasm/");
+      showToast("⏳ Đang tải bộ giải mã DWG (" + verLabel + ")...", 3500);
+      const { lib, Dwg_File_Type } = await getLibreDwgInstance();
       const dwg = lib.dwg_read_data(new Uint8Array(arrayBuf), Dwg_File_Type.DWG);
       const db = lib.convert(dwg);
       if (lib.dwg_free) lib.dwg_free(dwg);
-      const rawEnts = (db && Array.isArray(db.entities)) ? db.entities : [];
-      const out = [];
-      rawEnts.forEach((e) => {
-        if (!e || !e.type) return;
-        const tp = String(e.type).toUpperCase();
-        const col = e.colorIndex || 7;
-        const lay = e.layer || "0";
-        if (tp === "LINE" && e.startPoint && e.endPoint) {
-          out.push({ type: "LINE", x1: e.startPoint.x, y1: e.startPoint.y, x2: e.endPoint.x, y2: e.endPoint.y, color: col, layer: lay });
-        } else if ((tp === "LWPOLYLINE" || tp === "POLYLINE") && Array.isArray(e.vertices) && e.vertices.length >= 2) {
-          out.push({ type: "LWPOLYLINE", pts: e.vertices.map((v) => ({ x: v.x, y: v.y })), closed: !!(e.flag & 1 || e.closed), color: col, layer: lay });
-        } else if (tp === "CIRCLE" && e.center && e.radius > 0) {
-          out.push({ type: "CIRCLE", cx: e.center.x, cy: e.center.y, r: e.radius, color: col, layer: lay });
-        } else if (tp === "ARC" && e.center && e.radius > 0) {
-          out.push({ type: "ARC", cx: e.center.x, cy: e.center.y, r: e.radius, a1: (e.startAngle || 0) * 180 / Math.PI, a2: (e.endAngle || Math.PI * 2) * 180 / Math.PI, color: col, layer: lay });
-        } else if ((tp === "TEXT" || tp === "MTEXT") && (e.text || e.contents)) {
-          const pt = e.startPoint || e.insertionPoint || e.position || { x: 0, y: 0 };
-          out.push({ type: tp, x: pt.x || 0, y: pt.y || 0, h: e.textHeight || e.height || 180, text: e.text || e.contents || "", color: col, layer: lay });
+
+      const blockMap = new Map();
+      const blockRecs = db && db.tables && db.tables.BLOCK_RECORD && Array.isArray(db.tables.BLOCK_RECORD.entries)
+        ? db.tables.BLOCK_RECORD.entries : [];
+      blockRecs.forEach((b) => {
+        if (b && b.name && Array.isArray(b.entities) && b.entities.length) {
+          blockMap.set(b.name, b.entities);
         }
       });
+
+      const rawEnts = (db && Array.isArray(db.entities)) ? db.entities : [];
+      const out = [];
+      extractDwgEntitiesRecursive(rawEnts, blockMap, out, null, 0);
       if (!out.length) throw new Error("Bản vẽ DWG (" + verLabel + ") không có đối tượng 2D đọc được trực tiếp");
       return out;
     } catch (err) {
@@ -11546,7 +11677,7 @@
 
   // Expose safe read/debug API for automated QA agents
   window.__HORIZON_DEBUG__ = {
-    version: "2.0.30",
+    version: "2.0.31",
     getSpotlightTargets: () => spotlightTargets.slice(),
     openExternalCrewModal,
     calcExternalCrewMetrics,
